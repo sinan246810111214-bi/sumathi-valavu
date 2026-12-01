@@ -1,0 +1,6 @@
+{
+  "name": "സുമതി വളവ് — Sumathi Valavu 3D",
+  "description": "കേരളത്തിലെ പ്രശസ്തമായ സുമതി വളവ് പ്രേതകഥയെ ആസ്പദമാക്കിയ 3D ഫസ്റ്റ്-പേഴ്സൺ ഹൊറർ-ത്രില്ലർ ഗെയിം.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
