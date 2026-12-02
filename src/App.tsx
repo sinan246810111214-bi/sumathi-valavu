@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { ClueModal } from './components/ClueModal';
 import { GameHud } from './components/GameHud';
+import { InventoryModal } from './components/InventoryModal';
 import { MobileControls } from './components/MobileControls';
 import {
   GameOverModal,
@@ -18,6 +19,7 @@ const INITIAL_HUD: HudSnapshot = {
   objectiveHint: 'അടുത്തത്: 200m പഴയ വെയിറ്റിംഗ് ഷെഡ് (ബാറ്ററി & ക്ലൂ 1)',
   warningAlert: null,
   battery: 100,
+  spareBatteries: 0,
   flashlightOn: true,
   stamina: 100,
   fear: 0,
@@ -28,6 +30,9 @@ const INITIAL_HUD: HudSnapshot = {
   isPointerLocked: false,
   sumathiMode: 'dormant',
   inventory: [],
+  inventoryOpen: false,
+  journalEntries: [],
+  unreadJournalCount: 0,
   prompt: null,
   toastMessage: null,
   activeClue: null,
@@ -73,6 +78,17 @@ export default function App() {
   useEffect(() => {
     engineRef.current?.setTouchControlsActive(showTouchControls);
   }, [showTouchControls]);
+
+  useEffect(() => {
+    if (
+      hud.phase === 'playing' ||
+      hud.phase === 'cinematic_bike' ||
+      hud.phase === 'cinematic_dawn'
+    ) {
+      engineRef.current?.syncAmbientDangerLevel(hud.dangerLevel);
+      engineRef.current?.syncFearAudio(hud.fear);
+    }
+  }, [hud.dangerLevel, hud.fear, hud.phase]);
 
   useEffect(() => {
     const mount = canvasMountRef.current;
@@ -131,7 +147,10 @@ export default function App() {
         />
       )}
 
-      {hud.phase === 'playing' && !hud.activeClue && showTouchControls && (
+      {hud.phase === 'playing' &&
+        !hud.activeClue &&
+        !hud.inventoryOpen &&
+        showTouchControls && (
         <MobileControls
           hud={hud}
           onMove={(f, s, autoSp) =>
@@ -157,12 +176,23 @@ export default function App() {
           onToggleTouchControls={() =>
             setTouchOverride((prev) => !(prev !== null ? prev : autoTouch))
           }
+          onToggleInventory={() => engineRef.current?.toggleInventory()}
           onToggleMute={() => engineRef.current?.toggleMute()}
           onTogglePause={() => engineRef.current?.togglePause()}
           onRestart={() => engineRef.current?.restartGame()}
           onInspectClue={(id) => engineRef.current?.openClueById(id)}
           onLockPointer={() => engineRef.current?.requestPointerLockSafe()}
           onInteract={() => engineRef.current?.triggerInteractAction()}
+        />
+      )}
+
+      {hud.inventoryOpen && hud.phase === 'playing' && (
+        <InventoryModal
+          hud={hud}
+          onClose={() => engineRef.current?.closeInventory()}
+          onUseSpareBattery={() => engineRef.current?.useSpareBattery()}
+          onInspectClue={(id) => engineRef.current?.openClueById(id)}
+          onMarkJournalRead={() => engineRef.current?.markJournalRead()}
         />
       )}
 

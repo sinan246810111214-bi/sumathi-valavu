@@ -7,6 +7,7 @@ interface GameHudProps {
   hud: HudSnapshot;
   showTouchControls: boolean;
   onToggleTouchControls: () => void;
+  onToggleInventory: () => void;
   onToggleMute: () => void;
   onTogglePause: () => void;
   onRestart: () => void;
@@ -19,6 +20,7 @@ const INVENTORY_ORDER: InventoryItemId[] = [
   'clue_newspaper',
   'clue_diary',
   'clue_locket',
+  'workshop_key',
   'spark_plug',
   'petrol_can',
   'matchbox',
@@ -50,6 +52,13 @@ function ItemIcon({ id, owned }: { id: InventoryItemId; owned: boolean }) {
           <path d="M12 8c-3.5 1-5 4-5 6.5C7 17.5 9.2 20 12 20s5-2.5 5-5.5C17 12 15.5 9 12 8z" />
         </svg>
       );
+    case 'workshop_key':
+      return (
+        <svg viewBox="0 0 24 24" className="w-4 h-4 sm:w-5 sm:h-5" fill={fill} stroke={stroke} strokeWidth="1.6">
+          <circle cx="8" cy="12" r="4" />
+          <path d="M12 12h9M17 12v3M20 12v2" />
+        </svg>
+      );
     case 'spark_plug':
       return (
         <svg viewBox="0 0 24 24" className="w-4 h-4 sm:w-5 sm:h-5" fill={fill} stroke={stroke} strokeWidth="1.6">
@@ -78,6 +87,7 @@ export const GameHud: React.FC<GameHudProps> = ({
   hud,
   showTouchControls,
   onToggleTouchControls,
+  onToggleInventory,
   onToggleMute,
   onTogglePause,
   onRestart,
@@ -90,7 +100,10 @@ export const GameHud: React.FC<GameHudProps> = ({
   const isDawnCinematic = hud.phase === 'cinematic_dawn';
   const isJumpscare = hud.phase === 'jumpscare';
 
-  const stress = Math.max(hud.dangerLevel, hud.fear / 100);
+  const fearRatio = Math.max(0, Math.min(1, hud.fear / 100));
+  const fearIntensity = Math.pow(fearRatio, 1.15);
+  const fearPulseDuration = Math.max(0.42, 1.35 - fearRatio * 0.88);
+  const stress = Math.max(hud.dangerLevel, fearRatio);
   const progressPct = Math.min(100, (hud.distanceMeters / TOTAL_ROAD_METERS) * 100);
 
   const survivalBars = (
@@ -107,7 +120,14 @@ export const GameHud: React.FC<GameHudProps> = ({
               ടോർച്ച്{showTouchControls ? '' : ' [F]'} {hud.flashlightOn ? 'ഓൺ' : 'ഓഫ്'}
             </span>
           </span>
-          <span className="font-mono-num text-[#e6e0d4]">{hud.battery}%</span>
+          <span className="font-mono-num text-[#e6e0d4] flex items-center gap-1.5">
+            {hud.spareBatteries > 0 && (
+              <span className="text-[10px] text-emerald-300" title="എക്സ്ട്രാ ബാറ്ററികൾ [B]">
+                +{hud.spareBatteries}
+              </span>
+            )}
+            <span>{hud.battery}%</span>
+          </span>
         </div>
         <div className="w-full h-1.5 bg-white/12 overflow-hidden">
           <div
@@ -193,6 +213,44 @@ export const GameHud: React.FC<GameHudProps> = ({
         />
       )}
 
+      {/* Intensifying Heartbeat-Synchronized Red Pulsating Border & Screen Edge Overlay driven by Fear */}
+      {hud.fear > 5 && !isDawnCinematic && (
+        <div
+          aria-hidden="true"
+          data-testid="fear-pulse-overlay"
+          className="absolute inset-0 pointer-events-none animate-fear-pulse"
+          style={
+            {
+              animationDuration: `${fearPulseDuration.toFixed(2)}s`,
+              '--fear-min-opacity': (0.18 + fearIntensity * 0.34).toFixed(3),
+              '--fear-mid-opacity': (0.28 + fearIntensity * 0.42).toFixed(3),
+              '--fear-dub-opacity': (0.36 + fearIntensity * 0.5).toFixed(3),
+              '--fear-max-opacity': Math.min(
+                1,
+                0.42 + fearIntensity * 0.58
+              ).toFixed(3),
+              background: `radial-gradient(ellipse at 50% 50%, transparent ${Math.round(
+                64 - fearIntensity * 26
+              )}%, rgba(168, 12, 22, ${(0.08 + fearIntensity * 0.32).toFixed(
+                3
+              )}) 82%, rgba(110, 4, 12, ${(0.22 + fearIntensity * 0.52).toFixed(
+                3
+              )}) 100%)`,
+              boxShadow: `inset 0 0 ${Math.round(
+                24 + fearIntensity * 78
+              )}px rgba(220, 20, 32, ${(0.28 + fearIntensity * 0.54).toFixed(
+                3
+              )}), inset 0 0 0 ${Math.max(
+                1,
+                Math.round(1 + fearIntensity * 3.5)
+              )}px rgba(239, 68, 68, ${(0.22 + fearIntensity * 0.65).toFixed(
+                3
+              )})`,
+            } as React.CSSProperties
+          }
+        />
+      )}
+
       {isJumpscare && (
         <div className="absolute inset-0 flex items-center justify-center bg-red-950/35 animate-jumpscare">
           <div
@@ -241,8 +299,47 @@ export const GameHud: React.FC<GameHudProps> = ({
         )}
       </div>
 
-      {/* TOP-RIGHT: Compact Utility Controls (Touch Toggle, Mute [M], Pause [P], Restart [R]) — all >= 44x44px */}
+      {/* TOP-RIGHT: Compact Utility Controls (Inventory [I], Touch Toggle, Mute [M], Pause [P], Restart [R]) — all >= 44x44px */}
       <div className="absolute top-3 right-3 sm:top-5 sm:right-6 flex items-center gap-1 sm:gap-2 pointer-events-auto">
+        {isPlaying && (
+          <button
+            type="button"
+            tabIndex={-1}
+            data-testid="inventory-toggle-btn"
+            onClick={(e) => {
+              e.currentTarget.blur();
+              onToggleInventory();
+            }}
+            aria-label="ഇൻവെന്ററി [I]"
+            title="ഇൻവെന്ററി [I]"
+            className={`relative w-11 h-11 flex items-center justify-center border text-[11px] font-medium transition-colors cursor-pointer ${
+              hud.inventoryOpen
+                ? 'bg-amber-400/25 border-amber-400/75 text-amber-200'
+                : 'bg-[#090d14]/75 border-white/15 text-[#d7d2c8] hover:border-amber-400/60 hover:text-amber-200'
+            }`}
+          >
+            <svg viewBox="0 0 24 24" className="w-4 h-4" fill="none" stroke="currentColor" strokeWidth="1.8">
+              <path d="M5 9h14l-1 11H6L5 9z" />
+              <path d="M9 9V6a3 3 0 016 0v3" />
+            </svg>
+            {(hud.inventory.length > 0 ||
+              hud.spareBatteries > 0 ||
+              hud.unreadJournalCount > 0) && (
+              <span
+                className={`absolute -top-1 -right-1 min-w-[16px] h-4 px-1 flex items-center justify-center font-mono-num text-[10px] font-bold ${
+                  hud.unreadJournalCount > 0
+                    ? 'bg-emerald-400 text-[#07110b]'
+                    : 'bg-[#e2aa49] text-[#0c0d10]'
+                }`}
+              >
+                {hud.unreadJournalCount > 0
+                  ? `+${hud.unreadJournalCount}`
+                  : hud.inventory.length + hud.spareBatteries}
+              </span>
+            )}
+          </button>
+        )}
+
         {isPlaying && (
           <button
             type="button"
@@ -331,7 +428,7 @@ export const GameHud: React.FC<GameHudProps> = ({
       </div>
 
       {/* CENTER: Reticle & Directly Tappable Contextual Interact Prompt */}
-      {isPlaying && !hud.activeClue && (
+      {isPlaying && !hud.activeClue && !hud.inventoryOpen && (
         <>
           <div className="fixed left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 pointer-events-none">
             <div
@@ -426,7 +523,7 @@ export const GameHud: React.FC<GameHudProps> = ({
       )}
 
       {/* BOTTOM-CENTER: Minimal Transparent Inventory Slots (compact on mobile portrait) */}
-      {isPlaying && (
+      {isPlaying && !hud.inventoryOpen && (
         <div
           className="absolute bottom-2.5 sm:bottom-6 left-1/2 -translate-x-1/2 flex items-center gap-1 sm:gap-1.5 pointer-events-auto"
           aria-label="ശേഖരിച്ച സാധനങ്ങൾ"
@@ -453,7 +550,7 @@ export const GameHud: React.FC<GameHudProps> = ({
                     : `${meta.nameMl} (ശേഖരിച്ചിട്ടില്ല)`
                 }
                 aria-label={`${meta.nameMl} ${owned ? 'ശേഖരിച്ചു' : 'ശേഖരിച്ചിട്ടില്ല'}`}
-                className={`relative w-11 h-11 sm:w-14 sm:h-14 flex flex-col items-center justify-center gap-0.5 sm:gap-1 border transition-colors ${
+                className={`relative w-10 h-10 sm:w-14 sm:h-14 flex flex-col items-center justify-center gap-0.5 sm:gap-1 border transition-colors ${
                   owned
                     ? 'bg-[#0b1018]/80 border-amber-400/50 text-amber-100 cursor-pointer hover:border-amber-300'
                     : 'bg-[#070a10]/55 border-white/10 text-[#667082] cursor-default'

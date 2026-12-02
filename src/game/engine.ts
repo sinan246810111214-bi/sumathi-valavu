@@ -4,6 +4,9 @@ import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
+import { FBXLoader } from 'three/examples/jsm/loaders/FBXLoader.js';
+import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { clone as cloneSkeleton } from 'three/examples/jsm/utils/SkeletonUtils.js';
 import { SumathiAudioEngine } from './audio';
 import {
   clampToPlayableCorridor,
@@ -21,15 +24,22 @@ import {
   canLightStoneLamp,
   canRepairBike,
   CLUE_LORE,
+  collectSpareBattery,
+  computeCameraBobAndSway,
+  computeCharacterGroundingTransform,
+  computeVehicleGroundingTransform,
   countClues,
   evaluateIllusionTrap,
+  evaluateLandmarkJournalTriggers,
   evaluateSumathiBehavior,
   getObjectiveHint,
   isStandardEscapeReached,
   ITEM_CATALOG,
+  JOURNAL_CATALOG,
   updateBatteryAndFlicker,
   updateFearMeter,
   updateStamina,
+  useSpareBatteryCharge,
 } from './rules';
 import { createProceduralTextures, type ProceduralTextureSet } from './textures';
 import type {
@@ -40,6 +50,7 @@ import type {
   HudSnapshot,
   InteractPrompt,
   InventoryItemId,
+  JournalEntryId,
   RunStats,
   SumathiMode,
 } from './types';
@@ -57,12 +68,22 @@ const _lookDir = new THREE.Vector3();
 const _tmpVec = new THREE.Vector3();
 const _tmpVec2 = new THREE.Vector3();
 const _euler = new THREE.Euler(0, 0, 0, 'YXZ');
-const _nightBg = new THREE.Color(0x05080f);
+const _nightBg = new THREE.Color(0x020306);
 const _dawnBg = new THREE.Color(0xd99b66);
-const _nightFog = new THREE.Color(0x060a12);
+const _nightFog = new THREE.Color(0x030509);
 const _dawnFog = new THREE.Color(0xe0aa75);
-const _nightMoon = new THREE.Color(0x7898c8);
+const _nightMoon = new THREE.Color(0x566f96);
 const _dawnSun = new THREE.Color(0xffcfa0);
+
+const SUMATHI_FBX_URL = 'https://files.catbox.moe/zy9e04.fbx';
+const SUMATHI_TARGET_HEIGHT_METERS = 1.68;
+const BIKE_GLB_URL = 'https://files.catbox.moe/kykixk.glb';
+const BIKE_TARGET_LENGTH_METERS = 2.15;
+const NIGHT_FOG_DENSITY_BASE = 0.058;
+const NIGHT_ENV_INTENSITY = 0.05;
+const NIGHT_MOON_INTENSITY = 0.14;
+const NIGHT_HEMI_INTENSITY = 0.12;
+const FLASHLIGHT_MAX_INTENSITY = 58.0;
 
 /**
  * Combined Vignette + Subtle Film Grain + Dynamic Danger Chromatic Aberration pass (GPU).
@@ -159,7 +180,6 @@ export class SumathiValavuEngine {
   private flashlight: THREE.SpotLight;
   private flashlightTarget: THREE.Object3D;
   private flashlightMesh: THREE.Group;
-  private bikeCockpitGroup: THREE.Group;
 
   // Frame loop handles
   private frameId = 0;
@@ -187,12 +207,19 @@ export class SumathiValavuEngine {
   private playerPos = new THREE.Vector3();
   private playerMeter = 0;
   private eyeHeight = 1.66;
-  private bobDistance = 0;
+  private bobPhase = 0;
+  private moveSpeedBlend = 0;
+  private sprintBlend = 0;
+  private crouchBlend = 0;
+  private smoothedStrafe = 0;
+  private isMovingThisFrame = false;
+  private rawStrafeInput = 0;
   private stepAccum = 0;
   private trauma = 0;
 
   // Survival metrics
   private battery = 100;
+  private spareBatteries = 0;
   private flashlightOn = true;
   private stamina = 100;
   private fear = 0;
@@ -203,21 +230,39 @@ export class SumathiValavuEngine {
   private preHidePos = new THREE.Vector3();
   private activeHideSpot: WorldInteractable | null = null;
 
-  // Inventory & clues
+  // Inventory, journal & clues
   private inventory: InventoryItemId[] = [];
+  private inventoryOpen = false;
+  private journalEntries: JournalEntryId[] = [];
+  private unreadJournalCount = 0;
   private activeClue: ClueLore | null = null;
   private toastMessage: string | null = null;
   private toastTimer = 0;
   private currentPrompt: InteractPrompt | null = null;
   private activeInteractable: WorldInteractable | null = null;
 
-  // Enemy (Sumathi) & Illusion Trap state
+  // Enemy (Sumathi) & Illusion Trap state + FBX AnimationMixers
   private sumathiPos = new THREE.Vector3();
   private sumathiMode: SumathiMode = 'dormant';
   private sumathiModeTimer = 0;
   private sumathiMeter = 140;
   private illusionTriggered = false;
   private lampLit = false;
+  private sumathiMixer: THREE.AnimationMixer | null = null;
+  private sumathiWalkAction: THREE.AnimationAction | null = null;
+  private illusionMixer: THREE.AnimationMixer | null = null;
+  private illusionWalkAction: THREE.AnimationAction | null = null;
+  private sumathiModelRoots: THREE.Object3D[] = [];
+  private previewSumathiMode = false;
+  private previewBikeRideMode = false;
+
+  // Realistic 3D GLB Motorcycle state (wheels, lean/tilt, chase camera)
+  private bikeModelRoot: THREE.Object3D | null = null;
+  private bikeWheelNodes: { node: THREE.Object3D; axis: 'x' | 'z'; sign: number }[] = [];
+  private bikeMixer: THREE.AnimationMixer | null = null;
+  private bikeLeanAngle = 0;
+  private bikeCameraPos = new THREE.Vector3();
+  private bikeCameraInitialized = false;
 
   // Cinematics timers
   private jumpscareTimer = 0;
@@ -237,6 +282,12 @@ export class SumathiValavuEngine {
     this.onHudUpdate = onHudUpdate;
     this.isSoftwareGl = detectSoftwareWebGL();
     this.audio = new SumathiAudioEngine();
+    const queryParams =
+      typeof window !== 'undefined'
+        ? new URLSearchParams(window.location.search)
+        : null;
+    this.previewSumathiMode = queryParams?.get('previewSumathi') === '1';
+    this.previewBikeRideMode = queryParams?.get('previewBikeRide') === '1';
 
     // Renderer setup following Three.js & Software-WebGL guidelines
     this.renderer = new THREE.WebGLRenderer({
@@ -245,7 +296,7 @@ export class SumathiValavuEngine {
     });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.15;
+    this.renderer.toneMappingExposure = 1.0;
     this.renderer.setPixelRatio(
       this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 2)
     );
@@ -260,43 +311,50 @@ export class SumathiValavuEngine {
     this.renderer.domElement.style.height = '100%';
     container.appendChild(this.renderer.domElement);
 
-    // Scene & FogExp2 (Atmospheric layered Kerala midnight fog)
+    // Scene & Thick FogExp2 (Oppressive dark Kerala midnight fog so figures emerge eerily)
     this.scene = new THREE.Scene();
     this.scene.background = _nightBg.clone();
-    this.scene.fog = new THREE.FogExp2(_nightFog.getHex(), 0.029);
+    this.scene.fog = new THREE.FogExp2(_nightFog.getHex(), NIGHT_FOG_DENSITY_BASE);
 
-    // Mandatory studio environment map for PBR reflections on wet road & metal
+    // Subtle low-intensity studio environment map for realistic PBR response without washing out night darkness
     const pmrem = new THREE.PMREMGenerator(this.renderer);
     this.scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
-    this.scene.environmentIntensity = 0.28;
+    this.scene.environmentIntensity = NIGHT_ENV_INTENSITY;
     pmrem.dispose();
 
     // Camera
     this.camera = new THREE.PerspectiveCamera(68, width / height, 0.08, 195);
     this.scene.add(this.camera);
 
-    // Moonlit night lighting rig (Cool blue-silver moonlight + dark forest hemi fill)
-    this.moonLight = new THREE.DirectionalLight(_nightMoon.getHex(), 0.62);
+    // Very dim midnight ambient/moon rig so Sumathi remains concealed in dark fog until lit
+    this.moonLight = new THREE.DirectionalLight(
+      _nightMoon.getHex(),
+      NIGHT_MOON_INTENSITY
+    );
     this.moonLight.position.set(22, 46, 18);
     this.scene.add(this.moonLight);
 
-    this.hemiLight = new THREE.HemisphereLight(0x2d466a, 0x0b0f12, 0.42);
+    this.hemiLight = new THREE.HemisphereLight(
+      0x162238,
+      0x040507,
+      NIGHT_HEMI_INTENSITY
+    );
     this.scene.add(this.hemiLight);
 
-    // Player Hand-Held Flashlight (SpotLight with PCFSoftShadowMap on GPU)
+    // Player Hand-Held Flashlight (Focused beam piercing thick midnight fog)
     this.flashlight = new THREE.SpotLight(
-      0xfff0d4,
-      16.0,
-      50,
-      Math.PI / 5.0,
-      0.52,
-      1.25
+      0xfff1d6,
+      FLASHLIGHT_MAX_INTENSITY,
+      54,
+      Math.PI / 4.6,
+      0.48,
+      1.1
     );
     this.flashlight.castShadow = !this.isSoftwareGl;
     if (!this.isSoftwareGl) {
       this.flashlight.shadow.mapSize.set(1024, 1024);
       this.flashlight.shadow.camera.near = 0.4;
-      this.flashlight.shadow.camera.far = 46;
+      this.flashlight.shadow.camera.far = 42;
       this.flashlight.shadow.bias = -0.0005;
       this.flashlight.shadow.normalBias = 0.02;
     }
@@ -309,16 +367,13 @@ export class SumathiValavuEngine {
     this.flashlightMesh = this.buildHandheldTorchProp();
     this.camera.add(this.flashlightMesh);
 
-    // First-person Bike Cockpit Rig (hidden until Bike Escape cinematic)
-    this.bikeCockpitGroup = this.buildBikeCockpitProp();
-    this.bikeCockpitGroup.visible = false;
-    this.camera.add(this.bikeCockpitGroup);
-
     // Procedural Textures & World
     this.textures = createProceduralTextures(
       this.renderer.capabilities.getMaxAnisotropy()
     );
     this.world = buildSumathiWorld(this.scene, this.textures);
+    this.loadSumathiFbxModel();
+    this.loadBikeGlbModel();
 
     // Post-processing (GPU only: Bloom + Film Grain + Vignette + Dynamic Chromatic Aberration)
     if (!this.isSoftwareGl) {
@@ -390,52 +445,448 @@ export class SumathiValavuEngine {
     return g;
   }
 
-  private buildBikeCockpitProp(): THREE.Group {
-    const g = new THREE.Group();
-    const chromeMat = new THREE.MeshStandardMaterial({
-      color: 0xbcc4cc,
-      metalness: 0.88,
-      roughness: 0.24,
+  /**
+   * Loads the realistic 3D motorcycle GLB via GLTFLoader, preserving all embedded
+   * textures & PBR materials, grounding both tires firmly on y = 0, aligning forward
+   * travel direction along +Z, positioning the headlight beam, and detecting wheel nodes.
+   */
+  private loadBikeGlbModel(): void {
+    document.body.dataset.bikeModel = 'loading';
+    const loader = new GLTFLoader();
+    loader.setCrossOrigin('anonymous');
+
+    loader.load(
+      BIKE_GLB_URL,
+      (gltf) => {
+        if (this.disposed) {
+          this.disposeObjectHierarchy(gltf.scene);
+          return;
+        }
+
+        const model = gltf.scene;
+        const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
+        let meshCount = 0;
+
+        model.traverse((child) => {
+          const mesh = child as THREE.Mesh;
+          if (!mesh.isMesh) return;
+          meshCount++;
+          mesh.castShadow = !this.isSoftwareGl;
+          mesh.receiveShadow = true;
+
+          const mats = Array.isArray(mesh.material)
+            ? mesh.material
+            : mesh.material
+              ? [mesh.material]
+              : [];
+          for (const mat of mats) {
+            const pbr = mat as THREE.MeshStandardMaterial & {
+              fog?: boolean;
+              map?: THREE.Texture | null;
+              normalMap?: THREE.Texture | null;
+              roughnessMap?: THREE.Texture | null;
+              metalnessMap?: THREE.Texture | null;
+              emissiveMap?: THREE.Texture | null;
+              aoMap?: THREE.Texture | null;
+            };
+            if ('fog' in pbr) {
+              pbr.fog = true;
+            }
+            if (pbr.map) {
+              pbr.map.colorSpace = THREE.SRGBColorSpace;
+              pbr.map.anisotropy = maxAniso;
+              pbr.map.needsUpdate = true;
+            }
+            if (pbr.emissiveMap) {
+              pbr.emissiveMap.colorSpace = THREE.SRGBColorSpace;
+              pbr.emissiveMap.anisotropy = maxAniso;
+              pbr.emissiveMap.needsUpdate = true;
+            }
+            if (pbr.normalMap) pbr.normalMap.anisotropy = maxAniso;
+            if (pbr.roughnessMap) pbr.roughnessMap.anisotropy = maxAniso;
+            if (pbr.metalnessMap) pbr.metalnessMap.anisotropy = maxAniso;
+            if (pbr.aoMap) pbr.aoMap.anisotropy = maxAniso;
+            mat.needsUpdate = true;
+          }
+        });
+
+        model.updateMatrixWorld(true);
+        const rawBox = new THREE.Box3().setFromObject(model);
+        const rawSize = rawBox.getSize(new THREE.Vector3());
+        const grounding = computeVehicleGroundingTransform({
+          minX: rawBox.min.x,
+          minY: rawBox.min.y,
+          minZ: rawBox.min.z,
+          maxX: rawBox.max.x,
+          maxY: rawBox.max.y,
+          maxZ: rawBox.max.z,
+          targetLengthMeters: BIKE_TARGET_LENGTH_METERS,
+        });
+
+        // Wrap in a pivot aligned to local +Z forward with both tires planted cleanly at y = 0
+        const bikePivot = new THREE.Group();
+        bikePivot.name = 'PlayerMotorcycleGlbPivot';
+        model.scale.setScalar(grounding.scale);
+        model.position.set(grounding.offsetX, grounding.offsetY, grounding.offsetZ);
+        bikePivot.rotation.y = grounding.baseYawOffset;
+        bikePivot.add(model);
+        this.world.bikeLeanGroup.add(bikePivot);
+
+        // Align headlamp glow, volumetric cone, and forward SpotLight with the loaded bike front
+        this.world.bikeHeadlightBulb.position.set(
+          0,
+          grounding.headlightY,
+          grounding.headlightZ
+        );
+        this.world.bikeHeadlightCone.position.set(
+          0,
+          grounding.headlightY,
+          grounding.headlightZ + 0.04
+        );
+        this.world.bikeHeadlightSpot.position.set(
+          0,
+          grounding.headlightY + 0.02,
+          grounding.headlightZ + 0.06
+        );
+        this.world.bikeHeadlightTarget.position.set(
+          0,
+          Math.max(0.2, grounding.headlightY - 0.62),
+          grounding.headlightZ + 16.0
+        );
+        this.world.bikeHeadlightLight.position.set(
+          0,
+          grounding.headlightY + 0.08,
+          grounding.headlightZ + 0.9
+        );
+
+        // Detect wheel nodes for smooth speed-synced wheel rotation while riding
+        const wheelNodes: { node: THREE.Object3D; axis: 'x' | 'z'; sign: number }[] = [];
+        const wheelAncestorSet = new Set<THREE.Object3D>();
+        const isAlignedAlongX = rawSize.x > rawSize.z;
+        const wheelAxis: 'x' | 'z' = isAlignedAlongX ? 'z' : 'x';
+        const wheelNames: string[] = [];
+
+        model.traverse((obj) => {
+          if (!obj.name) return;
+          if (!/wheel|tire|tyre|rim|spoke|front_w|rear_w|back_w/i.test(obj.name)) {
+            return;
+          }
+          // Skip child meshes whose parent wheel group is already tracked
+          let cur: THREE.Object3D | null = obj.parent;
+          while (cur) {
+            if (wheelAncestorSet.has(cur)) return;
+            cur = cur.parent;
+          }
+          wheelAncestorSet.add(obj);
+          wheelNodes.push({
+            node: obj,
+            axis: wheelAxis,
+            sign: isAlignedAlongX ? -1 : 1,
+          });
+          wheelNames.push(obj.name);
+        });
+
+        this.bikeWheelNodes = wheelNodes;
+        this.bikeModelRoot = model;
+
+        if (gltf.animations && gltf.animations.length > 0) {
+          this.bikeMixer = new THREE.AnimationMixer(model);
+          for (const clip of gltf.animations) {
+            const act = this.bikeMixer.clipAction(clip);
+            act.setLoop(THREE.LoopRepeat, Infinity);
+            act.play();
+          }
+        }
+
+        document.body.dataset.bikeModel = 'loaded';
+        document.body.dataset.bikeMeta = JSON.stringify({
+          rawSize: [
+            Number(rawSize.x.toFixed(3)),
+            Number(rawSize.y.toFixed(3)),
+            Number(rawSize.z.toFixed(3)),
+          ],
+          scale: Number(grounding.scale.toFixed(5)),
+          yawOffsetDeg: Math.round((grounding.baseYawOffset * 180) / Math.PI),
+          offsetY: Number(grounding.offsetY.toFixed(3)),
+          meshCount,
+          wheelNodes: wheelNames.slice(0, 8),
+        });
+      },
+      undefined,
+      (err) => {
+        document.body.dataset.bikeModel = 'error';
+        console.error('Failed to load Bike GLB model:', err);
+      }
+    );
+  }
+
+  /**
+   * Loads the realistic animated 3D FBX model for Sumathi and populates both
+   * the main entity (`sumathiGroup`) and the Illusion Trap (`illusionGroup`).
+   */
+  private loadSumathiFbxModel(): void {
+    document.body.dataset.sumathiModel = 'loading';
+    const loader = new FBXLoader();
+    loader.setCrossOrigin('anonymous');
+
+    loader.load(
+      SUMATHI_FBX_URL,
+      (fbx) => {
+        if (this.disposed) {
+          this.disposeObjectHierarchy(fbx);
+          return;
+        }
+
+        // Normalize materials & embedded textures (fog-aware, zero self-glow, sRGB albedo)
+        this.prepareSumathiMaterials(fbx);
+
+        // Extract and sanitize walking clip so horizontal root motion stays in-place
+        const walkClip =
+          fbx.animations && fbx.animations.length > 0
+            ? this.sanitizeWalkClipRootMotion(fbx.animations[0])
+            : null;
+
+        // Bind mixer and evaluate frame 0 BEFORE computing bounding box so feet sit cleanly in walk pose
+        const primaryMixer = new THREE.AnimationMixer(fbx);
+        let primaryAction: THREE.AnimationAction | null = null;
+        if (walkClip) {
+          primaryAction = primaryMixer.clipAction(walkClip);
+          primaryAction.setLoop(THREE.LoopRepeat, Infinity);
+          primaryAction.play();
+          primaryMixer.update(0);
+        }
+
+        fbx.updateMatrixWorld(true);
+        const rawBox = new THREE.Box3().setFromObject(fbx);
+        const rawSize = rawBox.getSize(new THREE.Vector3());
+        const grounding = computeCharacterGroundingTransform({
+          minX: rawBox.min.x,
+          minY: rawBox.min.y,
+          minZ: rawBox.min.z,
+          maxX: rawBox.max.x,
+          maxY: rawBox.max.y,
+          maxZ: rawBox.max.z,
+          targetHeightMeters: SUMATHI_TARGET_HEIGHT_METERS,
+        });
+
+        // Clone via SkeletonUtils before modifying transforms so SkinnedMesh bones stay bound
+        const illusionFbx = cloneSkeleton(fbx);
+        this.prepareSumathiMaterials(illusionFbx);
+
+        // Mount grounded primary Sumathi model inside sumathiGroup
+        const sumathiPivot = new THREE.Group();
+        sumathiPivot.name = 'SumathiFbxPivot';
+        fbx.scale.setScalar(grounding.scale);
+        fbx.position.set(grounding.offsetX, grounding.offsetY, grounding.offsetZ);
+        sumathiPivot.add(fbx);
+        this.world.sumathiGroup.add(sumathiPivot);
+
+        // Mount grounded Illusion Trap Sumathi clone inside illusionGroup
+        const illusionPivot = new THREE.Group();
+        illusionPivot.name = 'IllusionFbxPivot';
+        illusionFbx.scale.setScalar(grounding.scale);
+        illusionFbx.position.set(
+          grounding.offsetX,
+          grounding.offsetY,
+          grounding.offsetZ
+        );
+        illusionPivot.add(illusionFbx);
+        this.world.illusionGroup.add(illusionPivot);
+
+        const illusionMixer = new THREE.AnimationMixer(illusionFbx);
+        let illusionAction: THREE.AnimationAction | null = null;
+        if (walkClip) {
+          illusionAction = illusionMixer.clipAction(walkClip);
+          illusionAction.setLoop(THREE.LoopRepeat, Infinity);
+          illusionAction.timeScale = 0.72;
+          illusionAction.play();
+          illusionMixer.update(0.35);
+        }
+
+        this.sumathiMixer = primaryMixer;
+        this.sumathiWalkAction = primaryAction;
+        this.illusionMixer = illusionMixer;
+        this.illusionWalkAction = illusionAction;
+        this.sumathiModelRoots.push(fbx, illusionFbx);
+
+        document.body.dataset.sumathiModel = 'loaded';
+        document.body.dataset.sumathiMeta = JSON.stringify({
+          rawHeight: Number(rawSize.y.toFixed(3)),
+          scale: Number(grounding.scale.toFixed(5)),
+          offsetY: Number(grounding.offsetY.toFixed(3)),
+          clips: fbx.animations.map((c) => ({
+            name: c.name,
+            duration: Number(c.duration.toFixed(2)),
+          })),
+        });
+      },
+      undefined,
+      (err) => {
+        document.body.dataset.sumathiModel = 'error';
+        console.error('Failed to load Sumathi FBX model:', err);
+      }
+    );
+  }
+
+  private prepareSumathiMaterials(root: THREE.Object3D): void {
+    const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
+
+    root.traverse((child) => {
+      const mesh = child as THREE.Mesh;
+      if (!mesh.isMesh) return;
+
+      mesh.castShadow = !this.isSoftwareGl;
+      mesh.receiveShadow = true;
+      // SkinnedMesh bounding spheres can lag behind skeletal animations; disable culling so she never blinks out
+      mesh.frustumCulled = false;
+
+      const mats = Array.isArray(mesh.material)
+        ? mesh.material
+        : mesh.material
+          ? [mesh.material]
+          : [];
+
+      for (const mat of mats) {
+        // Ensure zero constant self-illumination so she only appears when light hits her
+        const litMat = mat as THREE.MeshStandardMaterial &
+          THREE.MeshPhongMaterial & {
+            fog?: boolean;
+            emissive?: THREE.Color;
+            emissiveIntensity?: number;
+            map?: THREE.Texture | null;
+            alphaMap?: THREE.Texture | null;
+            normalMap?: THREE.Texture | null;
+            bumpMap?: THREE.Texture | null;
+            specularMap?: THREE.Texture | null;
+            roughnessMap?: THREE.Texture | null;
+            shininess?: number;
+            specular?: THREE.Color;
+          };
+
+        if ('fog' in litMat) {
+          litMat.fog = true;
+        }
+
+        if (litMat.emissive && typeof litMat.emissive.setHex === 'function') {
+          litMat.emissive.setHex(0x000000);
+        }
+        if (typeof litMat.emissiveIntensity === 'number') {
+          litMat.emissiveIntensity = 0;
+        }
+
+        if (litMat.map) {
+          litMat.map.colorSpace = THREE.SRGBColorSpace;
+          litMat.map.anisotropy = maxAniso;
+          litMat.map.needsUpdate = true;
+        }
+        if (litMat.normalMap) litMat.normalMap.anisotropy = maxAniso;
+        if (litMat.bumpMap) litMat.bumpMap.anisotropy = maxAniso;
+
+        // Moderate glossy plastic FBX specular so skin & cloth look eerie and realistic under a flashlight
+        if (typeof litMat.shininess === 'number') {
+          litMat.shininess = Math.min(litMat.shininess, 18);
+        }
+        if (litMat.specular && typeof litMat.specular.multiplyScalar === 'function') {
+          const maxSpec = Math.max(
+            litMat.specular.r,
+            litMat.specular.g,
+            litMat.specular.b
+          );
+          if (maxSpec > 0.25) {
+            litMat.specular.multiplyScalar(0.25 / maxSpec);
+          }
+        }
+
+        // Guard against common FBX importer opacity / alpha sorting glitches
+        if (mat.opacity <= 0.01) {
+          mat.opacity = 1;
+          mat.transparent = false;
+        } else if (mat.transparent && !litMat.alphaMap && mat.opacity >= 0.99) {
+          mat.transparent = false;
+          mat.depthWrite = true;
+        }
+
+        mat.needsUpdate = true;
+      }
     });
-    const gripMat = new THREE.MeshStandardMaterial({
-      color: 0x15171a,
-      roughness: 0.9,
+  }
+
+  /**
+   * Clones an animation clip and locks horizontal X/Z translation on root/hips
+   * position tracks to frame 0 so walking plays seamlessly in place while the
+   * engine drives world-space navigation along the road.
+   */
+  private sanitizeWalkClipRootMotion(clip: THREE.AnimationClip): THREE.AnimationClip {
+    const clean = clip.clone();
+    for (const track of clean.tracks) {
+      if (
+        track.name.endsWith('.position') &&
+        /hips|root|pelvis/i.test(track.name) &&
+        track.values.length >= 3
+      ) {
+        const vals = track.values;
+        const baseX = vals[0];
+        const baseZ = vals[2];
+        for (let i = 0; i < vals.length; i += 3) {
+          vals[i] = baseX;
+          vals[i + 2] = baseZ;
+        }
+      }
+    }
+    return clean;
+  }
+
+  private updateSumathiAnimation(dt: number): void {
+    if (this.sumathiMixer && this.world.sumathiGroup.visible) {
+      if (this.sumathiWalkAction) {
+        const isFast =
+          this.sumathiMode === 'chase' || this.sumathiMode === 'final_chase';
+        const isRetreat = this.sumathiMode === 'retreat';
+        this.sumathiWalkAction.timeScale = isFast
+          ? 1.45
+          : isRetreat
+            ? 1.15
+            : 1.0;
+      }
+      this.sumathiMixer.update(dt);
+    }
+
+    if (this.illusionMixer && this.world.illusionGroup.visible) {
+      this.illusionMixer.update(dt);
+    }
+  }
+
+  private disposeObjectHierarchy(root: THREE.Object3D): void {
+    root.traverse((child) => {
+      const mesh = child as THREE.Mesh;
+      if (!mesh.isMesh) return;
+      mesh.geometry?.dispose();
+      const mats = Array.isArray(mesh.material)
+        ? mesh.material
+        : mesh.material
+          ? [mesh.material]
+          : [];
+      for (const mat of mats) {
+        const texMat = mat as unknown as Record<string, unknown>;
+        for (const key of [
+          'map',
+          'normalMap',
+          'bumpMap',
+          'specularMap',
+          'roughnessMap',
+          'metalnessMap',
+          'alphaMap',
+          'emissiveMap',
+          'aoMap',
+        ]) {
+          const tex = texMat[key];
+          if (tex && typeof (tex as THREE.Texture).dispose === 'function') {
+            (tex as THREE.Texture).dispose();
+          }
+        }
+        mat.dispose();
+      }
     });
-    const dialMat = new THREE.MeshBasicMaterial({ color: 0xffc663 });
-
-    const bar = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.018, 0.018, 0.84, 10),
-      chromeMat
-    );
-    bar.rotation.z = Math.PI / 2;
-    bar.position.set(0, -0.34, -0.58);
-
-    const leftGrip = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.025, 0.025, 0.16, 10),
-      gripMat
-    );
-    leftGrip.rotation.z = Math.PI / 2;
-    leftGrip.position.set(-0.36, -0.34, -0.58);
-
-    const rightGrip = leftGrip.clone();
-    rightGrip.position.set(0.36, -0.34, -0.58);
-
-    const dialHousing = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.07, 0.075, 0.06, 12),
-      gripMat
-    );
-    dialHousing.rotation.x = Math.PI / 3;
-    dialHousing.position.set(0, -0.29, -0.62);
-
-    const dialFace = new THREE.Mesh(
-      new THREE.CircleGeometry(0.058, 12),
-      dialMat
-    );
-    dialFace.rotation.x = -Math.PI / 6;
-    dialFace.position.set(0, -0.26, -0.6);
-
-    g.add(bar, leftGrip, rightGrip, dialHousing, dialFace);
-    return g;
   }
 
   // --- Public API for React Shell ---
@@ -496,6 +947,14 @@ export class SumathiValavuEngine {
     this.pushHudSnapshot();
   }
 
+  public syncAmbientDangerLevel(dangerLevel: number): void {
+    this.audio.setDangerLevel(dangerLevel, this.dawnProgress, this.elapsedTotal);
+  }
+
+  public syncFearAudio(fear: number): void {
+    this.audio.setFearLevel(fear, this.dawnProgress);
+  }
+
   public closeClue(): void {
     if (!this.activeClue) return;
     this.activeClue = null;
@@ -504,7 +963,56 @@ export class SumathiValavuEngine {
 
   public openClueById(id: ClueLore['id']): void {
     if (!this.inventory.includes(id)) return;
+    this.inventoryOpen = false;
     this.activeClue = CLUE_LORE[id];
+    this.exitPointerLockSafe();
+    this.pushHudSnapshot();
+  }
+
+  public toggleInventory(): void {
+    if (this.phase !== 'playing') return;
+    this.inventoryOpen = !this.inventoryOpen;
+    if (this.inventoryOpen) {
+      this.activeClue = null;
+      this.keys.clear();
+      this.clearVirtualInputs();
+      this.isDraggingLook = false;
+      this.exitPointerLockSafe();
+    }
+    this.pushHudSnapshot();
+  }
+
+  public closeInventory(): void {
+    if (!this.inventoryOpen) return;
+    this.inventoryOpen = false;
+    this.pushHudSnapshot();
+  }
+
+  public markJournalRead(): void {
+    if (this.unreadJournalCount === 0) return;
+    this.unreadJournalCount = 0;
+    this.pushHudSnapshot();
+  }
+
+  public useSpareBattery(): void {
+    if (this.phase !== 'playing') return;
+    this.audio.init();
+    const res = useSpareBatteryCharge(this.battery, this.spareBatteries);
+    if (!res.used) {
+      if (this.spareBatteries <= 0) {
+        this.showToast('എക്സ്ട്രാ ബാറ്ററി കയ്യിലില്ല — റോഡരികിലും ഷെഡുകളിലും തേടുക.', 3.0);
+      } else {
+        this.showToast('ടോർച്ച് ബാറ്ററി ഇതിനകം പൂർണ്ണമായി ചാർജ്ജ് ആണ്.', 2.4);
+      }
+      return;
+    }
+    this.battery = res.battery;
+    this.spareBatteries = res.spareBatteries;
+    this.audio.playPickup(false);
+    this.showToast(
+      `എക്സ്ട്രാ ബാറ്ററി ഉപയോഗിച്ചു! ടോർച്ച് ചാർജ് +${res.gained}% (ബാക്കി: ${this.spareBatteries}).`,
+      3.2
+    );
     this.pushHudSnapshot();
   }
 
@@ -527,7 +1035,7 @@ export class SumathiValavuEngine {
   }
 
   public addLookDelta(dx: number, dy: number): void {
-    if (this.phase !== 'playing' || this.activeClue) return;
+    if (this.phase !== 'playing' || this.activeClue || this.inventoryOpen) return;
     this.audio.init();
     const sensitivity = 0.005;
     this.yaw -= dx * sensitivity;
@@ -539,12 +1047,12 @@ export class SumathiValavuEngine {
   }
 
   public toggleFlashlightAction(): void {
-    if (this.phase !== 'playing' || this.activeClue) return;
+    if (this.phase !== 'playing' || this.activeClue || this.inventoryOpen) return;
     this.toggleFlashlight();
   }
 
   public toggleCrouchAction(): void {
-    if (this.phase !== 'playing' || this.activeClue || this.isHiding) return;
+    if (this.phase !== 'playing' || this.activeClue || this.inventoryOpen || this.isHiding) return;
     this.audio.init();
     this.isCrouching = !this.isCrouching;
     this.pushHudSnapshot();
@@ -552,6 +1060,10 @@ export class SumathiValavuEngine {
 
   public triggerInteractAction(): void {
     if (this.phase !== 'playing') return;
+    if (this.inventoryOpen) {
+      this.closeInventory();
+      return;
+    }
     if (this.activeClue) {
       this.closeClue();
       return;
@@ -619,56 +1131,108 @@ export class SumathiValavuEngine {
     this.yaw = Math.atan2(-startTan.x, -startTan.z);
     this.pitch = -0.02;
     this.eyeHeight = 1.66;
-    this.bobDistance = 0;
+    this.bobPhase = 0;
+    this.moveSpeedBlend = 0;
+    this.sprintBlend = 0;
+    this.crouchBlend = 0;
+    this.smoothedStrafe = 0;
+    this.isMovingThisFrame = false;
+    this.rawStrafeInput = 0;
     this.stepAccum = 0;
     this.trauma = 0;
 
     // Survival state
     this.battery = 100;
+    this.spareBatteries = 0;
     this.flashlightOn = true;
     this.stamina = 100;
     this.fear = 0;
     this.dangerLevel = 0;
+    this.audio.setDangerLevel(0, 0, this.elapsedTotal);
+    this.audio.setFearLevel(0, 0);
     this.isCrouching = false;
     this.isHiding = false;
     this.isSprinting = false;
     this.activeHideSpot = null;
 
-    // Inventory & pickups reset
+    // Inventory, journal & pickups reset
     this.inventory = [];
+    this.inventoryOpen = false;
+    this.journalEntries = targetPhase === 'playing' ? ['landmark_start'] : [];
+    this.unreadJournalCount = 0;
     for (const item of this.world.interactables) {
       item.collected = false;
-      if (item.mesh) item.mesh.visible = true;
+      if (item.mesh) {
+        item.mesh.visible = true;
+        if (item.baseY !== undefined) {
+          item.mesh.position.y = item.baseY;
+        }
+      }
     }
 
-    // Reset landmarks & environment
+    // Reset landmarks, parked motorcycle & environment
     this.lampLit = false;
     this.dawnProgress = 0;
     this.world.stoneLampFlameGroup.visible = false;
     this.world.stoneLampLight.intensity = 0;
+    const parkedBikePt = roadToWorld(5.2, 2.05);
+    const parkedBikeTan = getRoadTangent(5.2);
+    this.world.bikeGroup.position.set(
+      parkedBikePt.x,
+      getGroundHeight(parkedBikePt.x, parkedBikePt.z),
+      parkedBikePt.z
+    );
+    this.world.bikeGroup.rotation.set(
+      0,
+      Math.atan2(parkedBikeTan.x, parkedBikeTan.z) - 0.08,
+      0
+    );
+    this.world.bikeLeanGroup.rotation.set(0, 0, 0);
     this.world.bikeGroup.visible = true;
-    this.bikeCockpitGroup.visible = false;
+    this.bikeLeanAngle = 0;
+    this.bikeCameraInitialized = false;
     this.flashlightMesh.visible = targetPhase === 'playing';
     this.camera.fov = 68;
     this.camera.updateProjectionMatrix();
 
-    // Midnight atmosphere reset
+    // Midnight atmosphere reset (dark night + thick FogExp2)
     (this.scene.background as THREE.Color).copy(_nightBg);
     (this.scene.fog as THREE.FogExp2).color.copy(_nightFog);
-    (this.scene.fog as THREE.FogExp2).density = 0.029;
+    (this.scene.fog as THREE.FogExp2).density = NIGHT_FOG_DENSITY_BASE;
+    this.scene.environmentIntensity = NIGHT_ENV_INTENSITY;
     this.moonLight.color.copy(_nightMoon);
-    this.moonLight.intensity = 0.62;
-    this.hemiLight.intensity = 0.42;
+    this.moonLight.intensity = NIGHT_MOON_INTENSITY;
+    this.hemiLight.intensity = NIGHT_HEMI_INTENSITY;
 
     // Reset Sumathi & Illusion Trap
-    this.sumathiMode = 'dormant';
-    this.sumathiModeTimer = 0;
-    this.sumathiMeter = 135;
-    const sPt = roadToWorld(this.sumathiMeter, 1.5);
-    this.sumathiPos.set(sPt.x, sPt.y, sPt.z);
-    this.world.sumathiGroup.position.copy(this.sumathiPos);
-    this.world.sumathiGroup.visible = false;
+    if (this.previewSumathiMode && targetPhase === 'playing') {
+      // Verification preview placement: 6.5m straight ahead on the road under flashlight beam
+      this.sumathiMode = 'stalk';
+      this.sumathiModeTimer = 0;
+      this.sumathiMeter = 7.0;
+      const previewPt = roadToWorld(7.0, -0.35);
+      const previewGy = getGroundHeight(previewPt.x, previewPt.z);
+      this.sumathiPos.set(previewPt.x, previewGy, previewPt.z);
+      this.world.sumathiGroup.position.set(previewPt.x, previewGy, previewPt.z);
+      this.world.sumathiGroup.lookAt(this.playerPos.x, previewGy, this.playerPos.z);
+      this.world.sumathiGroup.visible = true;
+    } else {
+      this.sumathiMode = 'dormant';
+      this.sumathiModeTimer = 0;
+      this.sumathiMeter = 135;
+      const sPt = roadToWorld(this.sumathiMeter, 1.5);
+      const sGy = getGroundHeight(sPt.x, sPt.z);
+      this.sumathiPos.set(sPt.x, sGy, sPt.z);
+      this.world.sumathiGroup.position.copy(this.sumathiPos);
+      this.world.sumathiGroup.visible = false;
+    }
     this.illusionTriggered = false;
+    const illGy = getGroundHeight(
+      this.world.illusionPos.x,
+      this.world.illusionPos.z
+    );
+    this.world.illusionPos.y = illGy;
+    this.world.illusionGroup.position.copy(this.world.illusionPos);
     this.world.illusionGroup.visible = false;
 
     this.bikeRideMeter = 0;
@@ -677,10 +1241,14 @@ export class SumathiValavuEngine {
     this.stats = this.createEmptyStats();
 
     if (targetPhase === 'playing') {
-      this.showToast(
-        'ബൈക്ക് കേടായി... തട്ടുകടയിലെത്തുക (950m) അല്ലെങ്കിൽ സ്പാർക്ക് പ്ലഗ്ഗും പെട്രോളും തേടുക.',
-        5.5
-      );
+      if (this.previewBikeRideMode) {
+        this.triggerBikeEscapeCinematic();
+      } else {
+        this.showToast(
+          'ബൈക്ക് കേടായി... തട്ടുകടയിലെത്തുക (950m) അല്ലെങ്കിൽ സ്പാർക്ക് പ്ലഗ്ഗും പെട്രോളും തേടുക.',
+          5.5
+        );
+      }
     }
   }
 
@@ -727,7 +1295,9 @@ export class SumathiValavuEngine {
         : 'ചിലങ്കയുടെ ശബ്ദം അടുത്തുണ്ട്... ശാന്തമായി നീങ്ങൂ';
     }
     if (this.battery <= 18 && this.flashlightOn) {
-      return 'ടോർച്ച് ബാറ്ററി കുറവാണ് — ഷെഡുകളിൽ എക്സ്ട്രാ ബാറ്ററി തേടുക';
+      return this.spareBatteries > 0
+        ? 'ടോർച്ച് ബാറ്ററി കുറവാണ് — എക്സ്ട്രാ ബാറ്ററി ഉപയോഗിക്കാൻ [B] അല്ലെങ്കിൽ [I]'
+        : 'ടോർച്ച് ബാറ്ററി കുറവാണ് — റോഡരികിലും ഷെഡുകളിലും എക്സ്ട്രാ ബാറ്ററി തേടുക';
     }
     return null;
   }
@@ -742,6 +1312,7 @@ export class SumathiValavuEngine {
       objectiveHint: getObjectiveHint(this.playerMeter, this.inventory),
       warningAlert: this.computeWarningAlert(),
       battery: Math.round(this.battery),
+      spareBatteries: this.spareBatteries,
       flashlightOn: this.flashlightOn,
       stamina: Math.round(this.stamina),
       fear: Math.round(this.fear),
@@ -752,6 +1323,9 @@ export class SumathiValavuEngine {
       isPointerLocked: this.isPointerLocked,
       sumathiMode: this.sumathiMode,
       inventory: [...this.inventory],
+      inventoryOpen: this.inventoryOpen,
+      journalEntries: [...this.journalEntries],
+      unreadJournalCount: this.unreadJournalCount,
       prompt: this.currentPrompt,
       toastMessage: this.toastMessage,
       activeClue: this.activeClue,
@@ -792,6 +1366,10 @@ export class SumathiValavuEngine {
         this.closeClue();
         return;
       }
+      if (this.inventoryOpen) {
+        this.closeInventory();
+        return;
+      }
       if (this.phase === 'playing' || this.phase === 'paused') {
         e.preventDefault();
         this.togglePause();
@@ -803,6 +1381,18 @@ export class SumathiValavuEngine {
 
     // One-shot actions (edge-triggered via !e.repeat)
     if (!e.repeat) {
+      if (code === 'KeyI' || code === 'KeyJ') {
+        e.preventDefault();
+        this.toggleInventory();
+        return;
+      }
+      if (code === 'KeyB') {
+        this.useSpareBattery();
+        return;
+      }
+      if (this.inventoryOpen) {
+        return;
+      }
       if (code === 'KeyF') {
         this.toggleFlashlight();
       } else if (code === 'KeyC') {
@@ -825,7 +1415,9 @@ export class SumathiValavuEngine {
       }
     }
 
-    this.keys.add(code);
+    if (!this.inventoryOpen) {
+      this.keys.add(code);
+    }
   };
 
   private onKeyUp = (e: KeyboardEvent): void => {
@@ -833,7 +1425,7 @@ export class SumathiValavuEngine {
   };
 
   private onMouseMove = (e: MouseEvent): void => {
-    if (this.phase !== 'playing' || this.activeClue) return;
+    if (this.phase !== 'playing' || this.activeClue || this.inventoryOpen) return;
     if (this.isPointerLocked) {
       const sensitivity = 0.0022;
       this.yaw -= e.movementX * sensitivity;
@@ -853,7 +1445,7 @@ export class SumathiValavuEngine {
   };
 
   private onMouseDown = (e: MouseEvent): void => {
-    if (this.phase !== 'playing' || this.activeClue) return;
+    if (this.phase !== 'playing' || this.activeClue || this.inventoryOpen) return;
     if (e.target !== this.renderer.domElement) return;
     this.audio.init();
     this.isDraggingLook = true;
@@ -927,14 +1519,152 @@ export class SumathiValavuEngine {
   private toggleFlashlight(): void {
     this.audio.init();
     if (this.battery <= 0.1) {
+      if (this.spareBatteries > 0) {
+        const res = useSpareBatteryCharge(this.battery, this.spareBatteries);
+        if (res.used) {
+          this.battery = res.battery;
+          this.spareBatteries = res.spareBatteries;
+          this.flashlightOn = true;
+          this.audio.playPickup(false);
+          this.audio.playFlashlightClick(true);
+          this.showToast(
+            `എക്സ്ട്രാ ബാറ്ററി ഇട്ട് ടോർച്ച് ഓണാക്കി (+${res.gained}%).`,
+            3.0
+          );
+          this.pushHudSnapshot();
+          return;
+        }
+      }
       this.flashlightOn = false;
       this.audio.playFlashlightClick(false);
-      this.showToast('ടോർച്ച് ബാറ്ററി തീർന്നു! 200m വെയിറ്റിംഗ് ഷെഡിൽ ബാറ്ററി തേടുക.', 3.0);
+      this.showToast('ടോർച്ച് ബാറ്ററി തീർന്നു! റോഡരികിലും ഷെഡുകളിലും എക്സ്ട്രാ ബാറ്ററി തേടുക.', 3.2);
       return;
     }
     this.flashlightOn = !this.flashlightOn;
     this.audio.playFlashlightClick(this.flashlightOn);
     this.pushHudSnapshot();
+  }
+
+  private collectInteractable(
+    target: WorldInteractable,
+    viaProximity: boolean
+  ): boolean {
+    if (target.collected) return false;
+
+    if (target.kind === 'battery') {
+      target.collected = true;
+      if (target.mesh) target.mesh.visible = false;
+      const res = collectSpareBattery(this.battery, this.spareBatteries);
+      this.battery = res.battery;
+      this.spareBatteries = res.spareBatteries;
+      this.stats.itemsCollected++;
+      this.audio.playPickup(false);
+      if (res.rechargedImmediately) {
+        this.showToast(
+          `എക്സ്ട്രാ ബാറ്ററി ശേഖരിച്ചു! ടോർച്ച് ചാർജ് +${res.rechargedAmount}% വർദ്ധിച്ചു.`,
+          3.2
+        );
+      } else {
+        this.showToast(
+          `എക്സ്ട്രാ ബാറ്ററി ഇൻവെന്ററിയിൽ സൂക്ഷിച്ചു (${this.spareBatteries}) — റീചാർജ് [B] / [I].`,
+          3.4
+        );
+      }
+      this.pushHudSnapshot();
+      return true;
+    }
+
+    if (target.kind === 'item' && target.itemId) {
+      target.collected = true;
+      if (target.mesh) target.mesh.visible = false;
+      if (!this.inventory.includes(target.itemId)) {
+        this.inventory.push(target.itemId);
+      }
+      this.stats.itemsCollected++;
+      const meta = ITEM_CATALOG[target.itemId];
+      this.stats.cluesCollected = countClues(this.inventory);
+      this.audio.playPickup(meta.isClue);
+
+      if (
+        target.itemId === 'clue_newspaper' ||
+        target.itemId === 'clue_diary' ||
+        target.itemId === 'clue_locket'
+      ) {
+        if (!this.journalEntries.includes(target.itemId)) {
+          this.journalEntries.push(target.itemId);
+          if (viaProximity) {
+            this.unreadJournalCount++;
+          }
+        }
+      }
+
+      if (
+        !viaProximity &&
+        (target.itemId === 'clue_newspaper' ||
+          target.itemId === 'clue_diary' ||
+          target.itemId === 'clue_locket')
+      ) {
+        this.activeClue = CLUE_LORE[target.itemId];
+        this.exitPointerLockSafe();
+      } else {
+        const suffix = meta.isClue
+          ? ' — ജേണലിൽ വായിക്കാൻ [I]'
+          : ' — ഇൻവെന്ററി [I]';
+        this.showToast(`${meta.nameMl} ശേഖരിച്ചു${suffix}`, 3.4);
+      }
+      this.pushHudSnapshot();
+      return true;
+    }
+
+    return false;
+  }
+
+  private unlockJournalEntry(id: JournalEntryId, notify = true): void {
+    if (this.journalEntries.includes(id)) return;
+    this.journalEntries.push(id);
+    if (notify) {
+      this.unreadJournalCount++;
+      const entry = JOURNAL_CATALOG[id];
+      this.showToast(`പുതിയ ജേണൽ കുറിപ്പ്: ${entry.title} — [I]`, 3.8);
+    }
+    this.pushHudSnapshot();
+  }
+
+  private updateLandmarkJournalTriggers(): void {
+    const newlyUnlocked = evaluateLandmarkJournalTriggers(
+      this.playerMeter,
+      this.journalEntries
+    );
+    for (const id of newlyUnlocked) {
+      this.unlockJournalEntry(id, true);
+    }
+  }
+
+  private updateItemCollectionTriggers(dt: number): void {
+    const t = this.elapsedTotal;
+    const allowAutoCollect =
+      !this.isHiding && !this.inventoryOpen && !this.activeClue;
+
+    for (let i = 0; i < this.world.interactables.length; i++) {
+      const item = this.world.interactables[i];
+      if (item.collected) continue;
+      if (item.kind !== 'battery' && item.kind !== 'item') continue;
+
+      // Subtle floating hover + gentle spin so 3D pickups catch the flashlight beam
+      if (item.mesh && item.baseY !== undefined) {
+        item.mesh.position.y = item.baseY + Math.sin(t * 2.5 + i * 1.3) * 0.045;
+        item.mesh.rotation.y += dt * 1.1;
+      }
+
+      // Walk-over proximity item collection trigger in the 3D world
+      if (allowAutoCollect) {
+        const dx = this.playerPos.x - item.position.x;
+        const dz = this.playerPos.z - item.position.z;
+        if (dx * dx + dz * dz < 1.35 * 1.35) {
+          this.collectInteractable(item, true);
+        }
+      }
+    }
   }
 
   private handleInteract(): void {
@@ -955,38 +1685,11 @@ export class SumathiValavuEngine {
     const target = this.activeInteractable;
     if (!target) return;
 
-    if (target.kind === 'battery' && !target.collected) {
-      target.collected = true;
-      if (target.mesh) target.mesh.visible = false;
-      this.battery = Math.min(100, this.battery + 70);
-      this.stats.itemsCollected++;
-      this.audio.playPickup(false);
-      this.showToast('എക്സ്ട്രാ ബാറ്ററി ശേഖരിച്ചു! ടോർച്ച് ചാർജ് +70% വർദ്ധിച്ചു.', 3.2);
-      this.pushHudSnapshot();
-      return;
-    }
-
-    if (target.kind === 'item' && target.itemId && !target.collected) {
-      target.collected = true;
-      if (target.mesh) target.mesh.visible = false;
-      if (!this.inventory.includes(target.itemId)) {
-        this.inventory.push(target.itemId);
-      }
-      this.stats.itemsCollected++;
-      const meta = ITEM_CATALOG[target.itemId];
-      this.stats.cluesCollected = countClues(this.inventory);
-      this.audio.playPickup(meta.isClue);
-
-      if (
-        target.itemId === 'clue_newspaper' ||
-        target.itemId === 'clue_diary' ||
-        target.itemId === 'clue_locket'
-      ) {
-        this.activeClue = CLUE_LORE[target.itemId];
-      } else {
-        this.showToast(`${meta.nameMl} ശേഖരിച്ചു!`, 3.0);
-      }
-      this.pushHudSnapshot();
+    if (
+      (target.kind === 'battery' || target.kind === 'item') &&
+      !target.collected
+    ) {
+      this.collectInteractable(target, false);
       return;
     }
 
@@ -1051,21 +1754,17 @@ export class SumathiValavuEngine {
     this.keys.clear();
     this.activeClue = null;
 
-    // Snap Sumathi right in front of the player camera for cinematic horror scare
+    // Snap Sumathi firmly on the ground right in front of the player camera, illuminated by flickering torch
     this.camera.getWorldDirection(_lookDir);
     _lookDir.y = 0;
     _lookDir.normalize();
+    const jx = this.playerPos.x + _lookDir.x * 1.1;
+    const jz = this.playerPos.z + _lookDir.z * 1.1;
+    const jgy = getGroundHeight(jx, jz);
     this.world.sumathiGroup.visible = true;
-    this.world.sumathiGroup.position.set(
-      this.playerPos.x + _lookDir.x * 1.15,
-      this.playerPos.y - 0.12,
-      this.playerPos.z + _lookDir.z * 1.15
-    );
-    this.world.sumathiGroup.lookAt(
-      this.playerPos.x,
-      this.playerPos.y + 1.5,
-      this.playerPos.z
-    );
+    this.world.sumathiGroup.position.set(jx, jgy, jz);
+    this.world.sumathiGroup.lookAt(this.playerPos.x, jgy, this.playerPos.z);
+    this.flashlightTarget.position.set(jx, jgy + 1.48, jz);
 
     this.audio.playJumpscare();
     this.syncBodyState();
@@ -1094,17 +1793,27 @@ export class SumathiValavuEngine {
     this.activeClue = null;
     this.isHiding = false;
     this.isCrouching = false;
-    this.world.bikeGroup.visible = false;
+    this.world.bikeGroup.visible = true;
     this.flashlightMesh.visible = false;
-    this.bikeCockpitGroup.visible = true;
-    this.flashlightOn = true;
+    this.flashlightOn = false;
+    this.flashlight.intensity = 0;
     this.battery = 100;
-    this.bikeRideMeter = 4;
-    this.bikeRideSpeed = 8;
+    this.bikeRideMeter = 6;
+    this.bikeRideSpeed = 12;
+    this.bikeLeanAngle = 0;
+    this.bikeCameraInitialized = false;
 
-    // Place Sumathi near the 650m bend for a thrilling pass-by scare during the ride!
+    const startPt = roadToWorld(this.bikeRideMeter, 0.2);
+    const startGy = getGroundHeight(startPt.x, startPt.z);
+    const startTan = getRoadTangent(this.bikeRideMeter);
+    this.world.bikeGroup.position.set(startPt.x, startGy, startPt.z);
+    this.world.bikeGroup.rotation.set(0, Math.atan2(startTan.x, startTan.z), 0);
+    this.world.bikeLeanGroup.rotation.set(0, 0, 0);
+
+    // Place Sumathi firmly on the road near the 640m bend for a thrilling pass-by scare under the bike headlight!
     const sPt = roadToWorld(640, -1.6);
-    this.sumathiPos.set(sPt.x, sPt.y, sPt.z);
+    const sGy = getGroundHeight(sPt.x, sPt.z);
+    this.sumathiPos.set(sPt.x, sGy, sPt.z);
     this.world.sumathiGroup.position.copy(this.sumathiPos);
     this.world.sumathiGroup.visible = true;
 
@@ -1228,10 +1937,13 @@ export class SumathiValavuEngine {
     // Active First-Person Gameplay ('playing')
     this.stats.elapsedSeconds += dt;
     this.updatePlayerMovement(dt);
+    this.updateItemCollectionTriggers(dt);
+    this.updateLandmarkJournalTriggers();
     this.updateInteractablePrompt();
     this.updateFlashlightAndSurvival(dt);
     this.updateSumathiAI(dt);
     this.updateIllusionTrap(dt);
+    this.updateSumathiAnimation(dt);
     this.updateCameraAndTorchTransform(dt);
     this.updatePostProcessingUniforms();
 
@@ -1295,7 +2007,10 @@ export class SumathiValavuEngine {
   }
 
   private updatePlayerMovement(dt: number): void {
-    if (this.activeClue) {
+    this.isMovingThisFrame = false;
+    this.rawStrafeInput = 0;
+
+    if (this.activeClue || this.inventoryOpen) {
       this.isSprinting = false;
       return;
     }
@@ -1375,10 +2090,15 @@ export class SumathiValavuEngine {
         Math.round(this.playerMeter)
       );
 
-      // Gait-synced head bobbing & footstep audio
-      this.bobDistance += movedDist;
+      if (movedDist > 0.0005) {
+        this.isMovingThisFrame = true;
+        this.rawStrafeInput = THREE.MathUtils.clamp(strafeInput, -1, 1);
+      }
+
+      // Gait-synced head bobbing, camera sway & footstep audio (PI radians per stride)
+      const stepStride = this.isSprinting ? 2.05 : this.isCrouching ? 1.35 : 1.72;
+      this.bobPhase += (movedDist / stepStride) * Math.PI;
       this.stepAccum += movedDist;
-      const stepStride = this.isSprinting ? 2.1 : this.isCrouching ? 1.35 : 1.75;
       if (this.stepAccum >= stepStride) {
         this.stepAccum = 0;
         const onRoad = Math.abs(clamped.lateral) <= ROAD_HALF_WIDTH + 0.5;
@@ -1456,7 +2176,7 @@ export class SumathiValavuEngine {
     this.battery = bat.battery;
     this.flashlightOn = bat.flashlightOn;
     this.flashlight.intensity = this.flashlightOn
-      ? 16.0 * bat.flickerMultiplier
+      ? FLASHLIGHT_MAX_INTENSITY * bat.flickerMultiplier
       : 0;
 
     // Safe warm light near 0m bike headlight, 950m Thattukada, or directly under a working streetlight
@@ -1492,6 +2212,16 @@ export class SumathiValavuEngine {
   }
 
   private updateSumathiAI(dt: number): void {
+    // In preview verification mode, keep Sumathi standing/walking in place facing the player
+    if (this.previewSumathiMode) {
+      const gy = getGroundHeight(this.sumathiPos.x, this.sumathiPos.z);
+      this.sumathiPos.y = gy;
+      this.world.sumathiGroup.position.set(this.sumathiPos.x, gy, this.sumathiPos.z);
+      this.world.sumathiGroup.lookAt(this.playerPos.x, gy, this.playerPos.z);
+      this.world.sumathiGroup.visible = true;
+      return;
+    }
+
     const dist = this.sumathiPos.distanceTo(this.playerPos);
     const decision = evaluateSumathiBehavior({
       playerMeter: this.playerMeter,
@@ -1584,19 +2314,11 @@ export class SumathiValavuEngine {
       }
     }
 
-    // Float eerily slightly above wet tar road with subtle sway
+    // Stand firmly on the wet tar road surface (no floating) and face straight toward the player upright
     const gy = getGroundHeight(this.sumathiPos.x, this.sumathiPos.z);
     this.sumathiPos.y = gy;
-    this.world.sumathiGroup.position.set(
-      this.sumathiPos.x,
-      gy + 0.08 + Math.sin(this.elapsedTotal * 3.1) * 0.06,
-      this.sumathiPos.z
-    );
-    this.world.sumathiGroup.lookAt(
-      this.playerPos.x,
-      gy + 1.4,
-      this.playerPos.z
-    );
+    this.world.sumathiGroup.position.set(this.sumathiPos.x, gy, this.sumathiPos.z);
+    this.world.sumathiGroup.lookAt(this.playerPos.x, gy, this.playerPos.z);
 
     // Subtle trauma camera shake when chased or high fear
     if (this.dangerLevel > 0.55 || this.fear > 65) {
@@ -1620,21 +2342,25 @@ export class SumathiValavuEngine {
     this.world.illusionGroup.visible = trap.shouldAppear;
     if (!trap.shouldAppear) return;
 
+    const illGy = getGroundHeight(
+      this.world.illusionPos.x,
+      this.world.illusionPos.z
+    );
+    this.world.illusionPos.y = illGy;
+    this.world.illusionGroup.position.set(
+      this.world.illusionPos.x,
+      illGy,
+      this.world.illusionPos.z
+    );
+    // Keep the illusion Sumathi upright and facing the player out of the dark fog
     this.world.illusionGroup.lookAt(
       this.playerPos.x,
-      this.world.illusionPos.y + 1.2,
+      illGy,
       this.playerPos.z
     );
 
-    if (trap.isWarningDistortion) {
-      // Flickers ominously crimson when player gets too close!
-      this.world.illusionLight.color.setHex(
-        Math.sin(this.elapsedTotal * 26) > 0 ? 0xff3b2f : 0xffaa44
-      );
-      this.world.illusionLight.intensity = 4 + Math.random() * 5;
-    } else {
-      this.world.illusionLight.color.setHex(0xffb14a);
-      this.world.illusionLight.intensity = 5.5 + Math.sin(this.elapsedTotal * 3.5) * 1.2;
+    if (this.illusionWalkAction) {
+      this.illusionWalkAction.timeScale = trap.isWarningDistortion ? 1.35 : 0.72;
     }
 
     if (trap.triggeredNow) {
@@ -1645,12 +2371,15 @@ export class SumathiValavuEngine {
       this.fear = Math.min(88, this.fear + 32);
       this.audio.playJumpscare();
       const ambushPt = roadToWorld(Math.max(520, this.playerMeter - 20), 1.5);
-      this.sumathiPos.set(ambushPt.x, ambushPt.y, ambushPt.z);
+      const ambushGy = getGroundHeight(ambushPt.x, ambushPt.z);
+      this.sumathiPos.set(ambushPt.x, ambushGy, ambushPt.z);
       this.sumathiMode = 'stalk';
       this.sumathiModeTimer = 0;
+      this.world.sumathiGroup.position.set(ambushPt.x, ambushGy, ambushPt.z);
+      this.world.sumathiGroup.lookAt(this.playerPos.x, ambushGy, this.playerPos.z);
       this.world.sumathiGroup.visible = true;
       this.showToast(
-        'അത് വ്യാജ വെളിച്ചമായിരുന്നു! ടോർച്ച് ഓഫ് ചെയ്ത് ഓടൂ അല്ലെങ്കിൽ ഒളിക്കൂ!',
+        'അത് സുമതിയുടെ മായാരൂപമായിരുന്നു! ടോർച്ച് ഓഫ് ചെയ്ത് ഓടൂ അല്ലെങ്കിൽ ഒളിക്കൂ!',
         4.2
       );
       this.pushHudSnapshot();
@@ -1661,11 +2390,41 @@ export class SumathiValavuEngine {
     const targetEye = this.isCrouching || this.isHiding ? 1.02 : 1.66;
     this.eyeHeight = THREE.MathUtils.damp(this.eyeHeight, targetEye, 9, dt);
 
-    // Realistic distance-synced head-bobbing + subtle breathing effect
-    const bobAmp = this.isSprinting ? 0.085 : this.isCrouching ? 0.025 : 0.045;
-    const bobY = Math.sin(this.bobDistance * 3.1) * bobAmp;
-    const bobX = Math.cos(this.bobDistance * 1.55) * bobAmp * 0.55;
-    const breathY = Math.sin(this.elapsedTotal * 1.85) * 0.014;
+    // Smoothly blend movement, sprint, crouch, and strafe weights so transitions feel organic
+    this.moveSpeedBlend = THREE.MathUtils.damp(
+      this.moveSpeedBlend,
+      this.isMovingThisFrame ? 1 : 0,
+      9,
+      dt
+    );
+    this.sprintBlend = THREE.MathUtils.damp(
+      this.sprintBlend,
+      this.isMovingThisFrame && this.isSprinting ? 1 : 0,
+      7,
+      dt
+    );
+    this.crouchBlend = THREE.MathUtils.damp(
+      this.crouchBlend,
+      this.isCrouching || this.isHiding ? 1 : 0,
+      8,
+      dt
+    );
+    this.smoothedStrafe = THREE.MathUtils.damp(
+      this.smoothedStrafe,
+      this.rawStrafeInput,
+      8,
+      dt
+    );
+
+    const bob = computeCameraBobAndSway({
+      phase: this.bobPhase,
+      moveBlend: this.moveSpeedBlend,
+      sprintBlend: this.sprintBlend,
+      crouchBlend: this.crouchBlend,
+      strafeInput: this.smoothedStrafe,
+      elapsed: this.elapsedTotal,
+      fear: this.fear,
+    });
 
     // Decaying trauma shake
     this.trauma = Math.max(0, this.trauma - dt * 1.6);
@@ -1674,14 +2433,30 @@ export class SumathiValavuEngine {
     const shakePitch = (Math.random() - 0.5) * 0.06 * shake;
     const shakeRoll = (Math.random() - 0.5) * 0.05 * shake;
 
+    // Apply lateral sway along the camera's local horizontal right axis (not world X)
+    const rightX = Math.cos(this.yaw);
+    const rightZ = -Math.sin(this.yaw);
     this.camera.position.set(
-      this.playerPos.x + bobX,
-      this.playerPos.y + this.eyeHeight + bobY + breathY,
-      this.playerPos.z
+      this.playerPos.x + rightX * bob.offsetRight,
+      this.playerPos.y + this.eyeHeight + bob.offsetUp,
+      this.playerPos.z + rightZ * bob.offsetRight
     );
 
-    _euler.set(this.pitch + shakePitch, this.yaw + shakeYaw, shakeRoll, 'YXZ');
+    _euler.set(
+      this.pitch + bob.pitchRad + shakePitch,
+      this.yaw + shakeYaw,
+      bob.rollRad + shakeRoll,
+      'YXZ'
+    );
     this.camera.quaternion.setFromEuler(_euler);
+
+    // Subtle complementary arm sway on the handheld 3D flashlight prop
+    this.flashlightMesh.position.set(
+      0.32 + bob.torchOffsetX,
+      -0.28 + bob.torchOffsetY,
+      -0.46
+    );
+    this.flashlightMesh.rotation.set(0.05 + bob.pitchRad * 1.4, -0.14, bob.torchRoll);
 
     // Subtle FOV kick while sprinting
     const targetFov = this.isSprinting ? 74 : this.isCrouching ? 64 : 68;
@@ -1695,9 +2470,9 @@ export class SumathiValavuEngine {
     _right.set(1, 0, 0).applyQuaternion(this.camera.quaternion);
     _tmpVec
       .copy(this.camera.position)
-      .addScaledVector(_right, 0.22)
+      .addScaledVector(_right, 0.22 + bob.torchOffsetX * 0.8)
       .addScaledVector(_lookDir, 0.15);
-    _tmpVec.y -= 0.14;
+    _tmpVec.y -= 0.14 - bob.torchOffsetY * 0.8;
     this.flashlight.position.lerp(_tmpVec, 1 - Math.exp(-18 * dt));
 
     _tmpVec2.copy(this.camera.position).addScaledVector(_lookDir, 18);
@@ -1710,11 +2485,11 @@ export class SumathiValavuEngine {
     this.jumpscareTimer -= dt;
     this.trauma = 1.0;
 
-    // Violent horror shake while staring into Sumathi's face
+    // Violent horror shake while the flickering flashlight reveals Sumathi's face
     const s = 0.14;
     this.camera.rotation.z = (Math.random() - 0.5) * s;
-    this.flashlight.intensity = Math.random() > 0.35 ? 24 : 2;
-    this.world.sumathiRimLight.intensity = 9;
+    this.flashlight.intensity = Math.random() > 0.3 ? 28 : 2;
+    this.updateSumathiAnimation(dt);
 
     if (this.jumpscareTimer <= 0) {
       this.phase = 'gameover';
@@ -1728,47 +2503,100 @@ export class SumathiValavuEngine {
   }
 
   private updateBikeCinematic(dt: number): void {
-    // High-speed first-person motorcycle ride through Sumathi Valavu!
-    this.bikeRideSpeed = THREE.MathUtils.damp(this.bikeRideSpeed, 44, 1.4, dt);
+    // High-speed 3D motorcycle ride through dark foggy Sumathi Valavu!
+    this.bikeRideSpeed = THREE.MathUtils.damp(this.bikeRideSpeed, 40, 1.35, dt);
     this.bikeRideMeter += this.bikeRideSpeed * dt;
     this.playerMeter = Math.min(TOTAL_ROAD_METERS, this.bikeRideMeter);
 
     const pt = roadToWorld(this.bikeRideMeter, 0.2);
-    const ahead = roadToWorld(this.bikeRideMeter + 16, 0.2);
+    const gy = getGroundHeight(pt.x, pt.z);
+    const ahead = roadToWorld(this.bikeRideMeter + 18, 0.2);
     const tan = getRoadTangent(this.bikeRideMeter);
-    const tanAhead = getRoadTangent(this.bikeRideMeter + 12);
+    const tanAhead = getRoadTangent(this.bikeRideMeter + 14);
 
-    // Subtle banking lean into curves
+    // Move realistic GLB motorcycle firmly along road surface matching movement/steering heading
+    const headingYaw = Math.atan2(tan.x, tan.z);
+    this.world.bikeGroup.position.set(pt.x, gy, pt.z);
+    this.world.bikeGroup.rotation.set(0, headingYaw, 0);
+
+    // Smooth steering lean/tilt into road curves + subtle suspension vibration
     const curveCross = tan.x * tanAhead.z - tan.z * tanAhead.x;
-    const targetLean = THREE.MathUtils.clamp(curveCross * 2.2, -0.22, 0.22);
+    const targetLean = THREE.MathUtils.clamp(-curveCross * 4.5, -0.34, 0.34);
+    this.bikeLeanAngle = THREE.MathUtils.damp(this.bikeLeanAngle, targetLean, 5.5, dt);
+    const roadRipplePitch = Math.sin(this.elapsedTotal * 26) * 0.008;
+    this.world.bikeLeanGroup.rotation.set(roadRipplePitch, 0, this.bikeLeanAngle);
 
-    this.camera.position.set(
-      pt.x,
-      pt.y + 1.38 + Math.sin(this.elapsedTotal * 32) * 0.018,
-      pt.z
-    );
-    this.camera.lookAt(ahead.x, ahead.y + 1.15, ahead.z);
-    this.camera.rotation.z += targetLean;
+    // Speed-synchronized wheel rotation on detected GLB wheel meshes (and optional GLB clips)
+    const wheelDeltaRad = (this.bikeRideSpeed / 0.34) * dt;
+    for (let i = 0; i < this.bikeWheelNodes.length; i++) {
+      const w = this.bikeWheelNodes[i];
+      if (w.axis === 'x') {
+        w.node.rotation.x += wheelDeltaRad * w.sign;
+      } else {
+        w.node.rotation.z += wheelDeltaRad * w.sign;
+      }
+    }
+    this.bikeMixer?.update(dt * Math.max(0.5, this.bikeRideSpeed / 18));
 
-    this.camera.fov = THREE.MathUtils.damp(this.camera.fov, 82, 3.5, dt);
+    // Motorcycle's own bright headlight beam & volumetric cone cutting through thick midnight fog
+    this.world.bikeHeadlightSpot.intensity = 78;
+    this.world.bikeHeadlightLight.intensity = 15;
+    (this.world.bikeHeadlightCone.material as THREE.MeshBasicMaterial).opacity = 0.32;
+    this.flashlight.intensity = 0;
+
+    // Smooth third-person chase camera following behind & slightly above the leaning 3D motorcycle
+    const desiredCamX = pt.x - tan.x * 3.15;
+    const desiredCamY = gy + 1.62 + Math.sin(this.elapsedTotal * 28) * 0.012;
+    const desiredCamZ = pt.z - tan.z * 3.15;
+
+    if (!this.bikeCameraInitialized) {
+      this.bikeCameraPos.set(desiredCamX, desiredCamY, desiredCamZ);
+      this.bikeCameraInitialized = true;
+    } else {
+      this.bikeCameraPos.x = THREE.MathUtils.damp(this.bikeCameraPos.x, desiredCamX, 8, dt);
+      this.bikeCameraPos.y = THREE.MathUtils.damp(this.bikeCameraPos.y, desiredCamY, 8, dt);
+      this.bikeCameraPos.z = THREE.MathUtils.damp(this.bikeCameraPos.z, desiredCamZ, 8, dt);
+    }
+
+    this.camera.position.copy(this.bikeCameraPos);
+    this.camera.lookAt(ahead.x, ahead.y + 1.05, ahead.z);
+    this.camera.rotation.z -= this.bikeLeanAngle * 0.32;
+
+    this.camera.fov = THREE.MathUtils.damp(this.camera.fov, 76, 3.5, dt);
     this.camera.updateProjectionMatrix();
 
-    // Bright motorcycle headlight beam cutting through the midnight fog
-    this.flashlight.position.copy(this.camera.position);
-    this.flashlight.position.y -= 0.25;
-    this.flashlightTarget.position.set(ahead.x, ahead.y + 0.5, ahead.z);
-    this.flashlight.intensity = 22;
+    this.audio.updateBikeRev(Math.min(1, this.bikeRideSpeed / 40));
+    this.updatePooledStreetlights(this.world.bikeGroup.position);
 
-    this.audio.updateBikeRev(Math.min(1, this.bikeRideSpeed / 44));
-    this.updatePooledStreetlights(this.camera.position);
+    // Keep Sumathi facing the approaching motorcycle headlight & animating
+    if (this.world.sumathiGroup.visible) {
+      this.world.sumathiGroup.lookAt(
+        this.world.bikeGroup.position.x,
+        this.sumathiPos.y,
+        this.world.bikeGroup.position.z
+      );
+      this.updateSumathiAnimation(dt);
+    }
 
-    // Thrilling pass-by near 640m where Sumathi lunges from the mist
+    // Thrilling pass-by near 640m where Sumathi emerges in the motorcycle headlight
     if (Math.abs(this.bikeRideMeter - 640) < 35) {
       this.dangerLevel = 0.85;
       this.trauma = 0.35;
     } else {
       this.dangerLevel = 0.15;
     }
+
+    this.audio.updateAmbientAndHorror({
+      dt,
+      elapsed: this.elapsedTotal,
+      dangerLevel: this.dangerLevel,
+      fear: this.fear,
+      sumathiActive: this.world.sumathiGroup.visible,
+      sumathiPos: this.sumathiPos,
+      sumathiMoving: false,
+      sumathiDist: this.sumathiPos.distanceTo(this.world.bikeGroup.position),
+      dawnProgress: 0,
+    });
 
     this.hudSyncTimer += dt;
     if (this.hudSyncTimer >= 0.1) {
@@ -1786,15 +2614,32 @@ export class SumathiValavuEngine {
 
     // Smoothly clear the heavy midnight fog and wash the Kerala forest in warm golden sunrise
     const fog = this.scene.fog as THREE.FogExp2;
-    fog.density = THREE.MathUtils.lerp(0.04, 0.007, this.dawnProgress);
+    fog.density = THREE.MathUtils.lerp(
+      NIGHT_FOG_DENSITY_BASE,
+      0.007,
+      this.dawnProgress
+    );
     fog.color.copy(_nightFog).lerp(_dawnFog, this.dawnProgress);
     (this.scene.background as THREE.Color)
       .copy(_nightBg)
       .lerp(_dawnBg, this.dawnProgress);
 
+    this.scene.environmentIntensity = THREE.MathUtils.lerp(
+      NIGHT_ENV_INTENSITY,
+      0.42,
+      this.dawnProgress
+    );
     this.moonLight.color.copy(_nightMoon).lerp(_dawnSun, this.dawnProgress);
-    this.moonLight.intensity = THREE.MathUtils.lerp(0.52, 2.2, this.dawnProgress);
-    this.hemiLight.intensity = THREE.MathUtils.lerp(0.36, 1.15, this.dawnProgress);
+    this.moonLight.intensity = THREE.MathUtils.lerp(
+      NIGHT_MOON_INTENSITY,
+      2.2,
+      this.dawnProgress
+    );
+    this.hemiLight.intensity = THREE.MathUtils.lerp(
+      NIGHT_HEMI_INTENSITY,
+      1.15,
+      this.dawnProgress
+    );
 
     // Flickering warm golden glow on the stone lamp
     this.world.stoneLampLight.intensity =
@@ -1813,6 +2658,18 @@ export class SumathiValavuEngine {
     );
     this.camera.lookAt(kavuPt.x - 1.4, kavuPt.y + 1.8, kavuPt.z + 0.2);
 
+    this.audio.updateAmbientAndHorror({
+      dt,
+      elapsed: this.elapsedTotal,
+      dangerLevel: 0,
+      fear: 0,
+      sumathiActive: false,
+      sumathiPos: this.sumathiPos,
+      sumathiMoving: false,
+      sumathiDist: 100,
+      dawnProgress: this.dawnProgress,
+    });
+
     if (this.dawnProgress >= 1) {
       this.triggerVictory('secret');
     }
@@ -1821,19 +2678,22 @@ export class SumathiValavuEngine {
   private updateEnvironmentFX(dt: number): void {
     const t = this.elapsedTotal;
 
-    // 0m Stalled Bike Headlight intermittent eerie flicker
-    const bikeFlicker =
-      Math.sin(t * 11.4) * Math.sin(t * 3.1) > 0.72
-        ? 0.22
-        : 0.92 + Math.sin(t * 4.2) * 0.08;
-    this.world.bikeHeadlightLight.intensity = 9.5 * bikeFlicker;
-    (this.world.bikeHeadlightCone.material as THREE.MeshBasicMaterial).opacity =
-      0.22 * bikeFlicker;
+    // 0m Stalled Bike Headlight intermittent eerie flicker (steady bright beam while riding)
+    if (this.phase !== 'cinematic_bike') {
+      const bikeFlicker =
+        Math.sin(t * 11.4) * Math.sin(t * 3.1) > 0.72
+          ? 0.22
+          : 0.92 + Math.sin(t * 4.2) * 0.08;
+      this.world.bikeHeadlightLight.intensity = 12.0 * bikeFlicker;
+      this.world.bikeHeadlightSpot.intensity = 46.0 * bikeFlicker;
+      (this.world.bikeHeadlightCone.material as THREE.MeshBasicMaterial).opacity =
+        0.24 * bikeFlicker;
+    }
 
-    // Dynamic fog density (slightly denser eerie mist around the haunted 650m Kavu hairpin bend)
+    // Dynamic thick horror fog density (even thicker around the haunted 650m Kavu bend)
     if (this.phase !== 'cinematic_dawn') {
       const kavuProximity = Math.max(0, 1 - Math.abs(this.playerMeter - 650) / 140);
-      const targetDensity = 0.028 + kavuProximity * 0.008;
+      const targetDensity = NIGHT_FOG_DENSITY_BASE + kavuProximity * 0.016;
       (this.scene.fog as THREE.FogExp2).density = THREE.MathUtils.damp(
         (this.scene.fog as THREE.FogExp2).density,
         targetDensity,
@@ -2013,6 +2873,24 @@ export class SumathiValavuEngine {
     );
 
     this.exitPointerLockSafe();
+    this.sumathiMixer?.stopAllAction();
+    this.illusionMixer?.stopAllAction();
+    for (const root of this.sumathiModelRoots) {
+      this.sumathiMixer?.uncacheRoot(root);
+      this.illusionMixer?.uncacheRoot(root);
+      this.disposeObjectHierarchy(root);
+    }
+    this.sumathiModelRoots = [];
+    this.sumathiMixer = null;
+    this.illusionMixer = null;
+    this.bikeMixer?.stopAllAction();
+    if (this.bikeModelRoot) {
+      this.bikeMixer?.uncacheRoot(this.bikeModelRoot);
+      this.disposeObjectHierarchy(this.bikeModelRoot);
+      this.bikeModelRoot = null;
+    }
+    this.bikeWheelNodes = [];
+    this.bikeMixer = null;
     this.audio.dispose();
     this.world.dispose();
     this.textures.dispose();

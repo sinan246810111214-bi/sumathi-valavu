@@ -11,15 +11,26 @@ import {
 import {
   canLightStoneLamp,
   canRepairBike,
+  collectSpareBattery,
+  computeCameraBobAndSway,
+  computeCharacterGroundingTransform,
+  computeVehicleGroundingTransform,
   computeVirtualJoystickVector,
   countClues,
   evaluateIllusionTrap,
+  evaluateLandmarkJournalTriggers,
   evaluateSumathiBehavior,
   isStandardEscapeReached,
+  JOURNAL_CATALOG,
   updateBatteryAndFlicker,
   updateFearMeter,
   updateStamina,
+  useSpareBatteryCharge,
 } from './rules';
+import {
+  computeDynamicAmbientMix,
+  computePanicBreathingParams,
+} from './audio';
 
 test('road curve projects smoothly and preserves meter correspondence from 0m to 950m', () => {
   for (const m of [0, 120, 200, 450, 650, 820, 950]) {
@@ -255,3 +266,305 @@ test('mobile virtual joystick applies deadzone, circular clamp, and forward auto
   assert.ok(Math.abs(rightStrafe.forward) < 0.01);
   assert.equal(rightStrafe.autoSprint, false);
 });
+
+test('dynamic ambient mix increases haunting wind and spectral whispers monotonically with dangerLevel and fades at dawn', () => {
+  const calm = computeDynamicAmbientMix(0, 0);
+  const low = computeDynamicAmbientMix(0.25, 0);
+  const mid = computeDynamicAmbientMix(0.6, 0);
+  const max = computeDynamicAmbientMix(1.0, 0);
+
+  // Calm state has gentle midnight breeze and no haunting whispers
+  assert.ok(calm.baseWindGain > 0);
+  assert.ok(calm.hauntingWindGain <= 0.03);
+  assert.equal(calm.whisperBedGain, 0);
+  assert.equal(calm.whisperBurstVolume, 0);
+
+  // Increasing dangerLevel steadily boosts haunting wind, spectral whisper bed, whisper bursts, and pan speed
+  assert.ok(low.baseWindGain > calm.baseWindGain);
+  assert.ok(mid.baseWindGain > low.baseWindGain);
+  assert.ok(max.baseWindGain > mid.baseWindGain);
+
+  assert.ok(low.hauntingWindGain > calm.hauntingWindGain);
+  assert.ok(mid.hauntingWindGain > low.hauntingWindGain);
+  assert.ok(max.hauntingWindGain > mid.hauntingWindGain);
+
+  assert.ok(low.whisperBedGain > calm.whisperBedGain);
+  assert.ok(mid.whisperBedGain > low.whisperBedGain);
+  assert.ok(max.whisperBedGain > mid.whisperBedGain);
+
+  assert.ok(low.whisperBurstVolume > 0);
+  assert.ok(mid.whisperBurstVolume > low.whisperBurstVolume);
+  assert.ok(max.whisperBurstVolume > mid.whisperBurstVolume);
+  assert.ok(max.whisperMinInterval < low.whisperMinInterval);
+  assert.ok(max.whisperPanRate > calm.whisperPanRate);
+
+  // Clamping guards out-of-range inputs safely
+  const clampedLow = computeDynamicAmbientMix(-0.5, 0);
+  const clampedHigh = computeDynamicAmbientMix(2.5, 0);
+  assert.equal(clampedLow.danger, 0);
+  assert.equal(clampedHigh.danger, 1);
+
+  // Full dawn silences all midnight haunting ambient layers
+  const dawn = computeDynamicAmbientMix(0.9, 1.0);
+  assert.equal(dawn.baseWindGain, 0);
+  assert.equal(dawn.hauntingWindGain, 0);
+  assert.equal(dawn.hauntingMoanGain, 0);
+  assert.equal(dawn.whisperBedGain, 0);
+  assert.equal(dawn.whisperBurstVolume, 0);
+});
+
+test('panic heavy breathing activates strictly above 70% fear and accelerates in pitch, cadence, and volume', () => {
+  // Inactive at or below 70% fear
+  for (const calmFear of [0, 45, 70]) {
+    const res = computePanicBreathingParams(calmFear, 0);
+    assert.equal(res.active, false);
+    assert.equal(res.volume, 0);
+    assert.equal(res.panicIntensity, 0);
+  }
+
+  // Active above 70% fear with monotonic increases in volume & pitch and faster breathing cadence
+  const mildPanic = computePanicBreathingParams(72, 0);
+  const highPanic = computePanicBreathingParams(86, 0);
+  const maxPanic = computePanicBreathingParams(100, 0);
+
+  assert.equal(mildPanic.active, true);
+  assert.equal(highPanic.active, true);
+  assert.equal(maxPanic.active, true);
+
+  assert.ok(mildPanic.volume > 0);
+  assert.ok(highPanic.volume > mildPanic.volume);
+  assert.ok(maxPanic.volume > highPanic.volume);
+
+  assert.ok(highPanic.pitchMultiplier > mildPanic.pitchMultiplier);
+  assert.ok(maxPanic.pitchMultiplier > highPanic.pitchMultiplier);
+  assert.ok(maxPanic.inhaleFreq > highPanic.inhaleFreq);
+  assert.ok(maxPanic.exhaleFreq > highPanic.exhaleFreq);
+  assert.ok(maxPanic.throatTensionFreq > mildPanic.throatTensionFreq);
+
+  assert.ok(highPanic.cycleIntervalSec < mildPanic.cycleIntervalSec);
+  assert.ok(maxPanic.cycleIntervalSec < highPanic.cycleIntervalSec);
+  assert.ok(maxPanic.inhaleDurationSec < mildPanic.inhaleDurationSec);
+  assert.ok(maxPanic.exhaleDurationSec < mildPanic.exhaleDurationSec);
+
+  // Dawn silences panic breathing cleanly
+  const dawn = computePanicBreathingParams(95, 0.8);
+  assert.equal(dawn.active, false);
+  assert.equal(dawn.volume, 0);
+});
+
+test('camera bob and sway oscillates subtly when walking, dampens when idle/crouching, and intensifies when sprinting', () => {
+  const idle = computeCameraBobAndSway({
+    phase: Math.PI / 4,
+    moveBlend: 0,
+    sprintBlend: 0,
+    crouchBlend: 0,
+    strafeInput: 0,
+    elapsed: 0,
+    fear: 0,
+  });
+  assert.equal(idle.rollRad, 0);
+  assert.equal(idle.pitchRad, 0);
+  assert.equal(idle.torchRoll, 0);
+
+  const crouch = computeCameraBobAndSway({
+    phase: Math.PI / 4,
+    moveBlend: 1,
+    sprintBlend: 0,
+    crouchBlend: 1,
+    strafeInput: 0,
+    elapsed: 0,
+    fear: 0,
+  });
+  const walk = computeCameraBobAndSway({
+    phase: Math.PI / 4,
+    moveBlend: 1,
+    sprintBlend: 0,
+    crouchBlend: 0,
+    strafeInput: 0,
+    elapsed: 0,
+    fear: 0,
+  });
+  const sprint = computeCameraBobAndSway({
+    phase: Math.PI / 4,
+    moveBlend: 1,
+    sprintBlend: 1,
+    crouchBlend: 0,
+    strafeInput: 0,
+    elapsed: 0,
+    fear: 0,
+  });
+
+  // Crouch < Walk < Sprint across vertical bob, lateral sway, camera roll, and torch swing
+  assert.ok(Math.abs(crouch.offsetUp) < Math.abs(walk.offsetUp));
+  assert.ok(Math.abs(walk.offsetUp) < Math.abs(sprint.offsetUp));
+
+  assert.ok(Math.abs(crouch.offsetRight) < Math.abs(walk.offsetRight));
+  assert.ok(Math.abs(walk.offsetRight) < Math.abs(sprint.offsetRight));
+
+  assert.ok(Math.abs(crouch.rollRad) < Math.abs(walk.rollRad));
+  assert.ok(Math.abs(walk.rollRad) < Math.abs(sprint.rollRad));
+
+  assert.ok(Math.abs(walk.torchRoll) < Math.abs(sprint.torchRoll));
+});
+
+test('spare battery collection auto-recharges when low and stores for manual recharge when high', () => {
+  // High battery: stores spare cell in inventory without wasting charge
+  const stored = collectSpareBattery(82, 0);
+  assert.equal(stored.rechargedImmediately, false);
+  assert.equal(stored.battery, 82);
+  assert.equal(stored.spareBatteries, 1);
+
+  // Low battery: immediately recharges flashlight up to 100%
+  const autoRecharged = collectSpareBattery(30, 1);
+  assert.equal(autoRecharged.rechargedImmediately, true);
+  assert.equal(autoRecharged.battery, 95);
+  assert.equal(autoRecharged.spareBatteries, 1);
+  assert.equal(autoRecharged.rechargedAmount, 65);
+
+  // Manual recharge from inventory consumes 1 spare cell and caps at 100%
+  const manual = useSpareBatteryCharge(50, 2);
+  assert.equal(manual.used, true);
+  assert.equal(manual.battery, 100);
+  assert.equal(manual.spareBatteries, 1);
+  assert.equal(manual.gained, 50);
+
+  // Refuses manual recharge when no spare batteries or already full
+  const noSpares = useSpareBatteryCharge(20, 0);
+  assert.equal(noSpares.used, false);
+  const alreadyFull = useSpareBatteryCharge(100, 2);
+  assert.equal(alreadyFull.used, false);
+  assert.equal(alreadyFull.spareBatteries, 2);
+});
+
+test('landmark journal triggers unlock each landmark entry once and catalog provides readable text', () => {
+  const unlocked: (keyof typeof JOURNAL_CATALOG)[] = [];
+
+  // Visiting key landmarks unlocks their specific journal entries
+  assert.deepEqual(evaluateLandmarkJournalTriggers(5, unlocked), ['landmark_start']);
+  unlocked.push('landmark_start');
+
+  // Re-checking same zone is idempotent
+  assert.deepEqual(evaluateLandmarkJournalTriggers(10, unlocked), []);
+
+  assert.deepEqual(evaluateLandmarkJournalTriggers(200, unlocked), [
+    'landmark_waiting_shed',
+  ]);
+  unlocked.push('landmark_waiting_shed');
+
+  assert.deepEqual(evaluateLandmarkJournalTriggers(450, unlocked), [
+    'landmark_workshop',
+  ]);
+  unlocked.push('landmark_workshop');
+
+  assert.deepEqual(evaluateLandmarkJournalTriggers(650, unlocked), [
+    'landmark_kavu',
+  ]);
+  unlocked.push('landmark_kavu');
+
+  assert.deepEqual(evaluateLandmarkJournalTriggers(805, unlocked), [
+    'landmark_final_bend',
+  ]);
+  unlocked.push('landmark_final_bend');
+
+  assert.deepEqual(evaluateLandmarkJournalTriggers(945, unlocked), [
+    'landmark_thattukada',
+  ]);
+
+  // Every journal entry (landmarks + readable clue notes) has non-empty title & body
+  for (const entry of Object.values(JOURNAL_CATALOG)) {
+    assert.ok(entry.title.length > 0);
+    assert.ok(entry.body.length > 20);
+  }
+});
+
+test('character grounding transform scales cm/m FBX models to human height with feet firmly at y = 0', () => {
+  // Typical Mixamo/FBX authored in centimeters (height 168cm, feet slightly offset at y = 2cm)
+  const cmModel = computeCharacterGroundingTransform({
+    minX: -35,
+    maxX: 35,
+    minY: 2,
+    maxY: 170,
+    minZ: -20,
+    maxZ: 20,
+    targetHeightMeters: 1.68,
+  });
+  assert.ok(Math.abs(cmModel.scale - 0.01) < 1e-6);
+  // After applying scale + offsetY, bottom of feet sits exactly at y = 0
+  assert.ok(Math.abs(2 * cmModel.scale + cmModel.offsetY) < 1e-6);
+  assert.ok(Math.abs(170 * cmModel.scale + cmModel.offsetY - 1.68) < 1e-6);
+  assert.equal(cmModel.offsetX, 0);
+  assert.equal(cmModel.offsetZ, 0);
+
+  // Model authored in meters with shifted origin (feet sunken at -0.85m)
+  const meterModel = computeCharacterGroundingTransform({
+    minX: 0.4,
+    maxX: 1.0,
+    minY: -0.85,
+    maxY: 0.85,
+    minZ: -0.5,
+    maxZ: 0.1,
+    targetHeightMeters: 1.7,
+  });
+  assert.ok(Math.abs(meterModel.scale - 1.0) < 1e-6);
+  assert.ok(Math.abs(-0.85 * meterModel.scale + meterModel.offsetY) < 1e-6);
+  assert.ok(Math.abs(0.7 * meterModel.scale + meterModel.offsetX) < 1e-6);
+  assert.ok(Math.abs(-0.2 * meterModel.scale + meterModel.offsetZ) < 1e-6);
+
+  // Degenerate zero-height bounding box falls back safely without NaN/Infinity
+  const fallback = computeCharacterGroundingTransform({
+    minX: 0,
+    maxX: 0,
+    minY: 0,
+    maxY: 0,
+    minZ: 0,
+    maxZ: 0,
+  });
+  assert.equal(fallback.scale, 0.01);
+  assert.equal(fallback.offsetY, 0);
+});
+
+test('vehicle grounding transform scales motorcycle GLB to realistic length, aligns forward axis, and grounds both tires at y = 0', () => {
+  // Z-aligned motorcycle authored in meters with tires slightly below origin (-0.35m)
+  const zBike = computeVehicleGroundingTransform({
+    minX: -0.4,
+    maxX: 0.4,
+    minY: -0.35,
+    maxY: 0.85,
+    minZ: -1.1,
+    maxZ: 1.1,
+    targetLengthMeters: 2.2,
+  });
+  assert.ok(Math.abs(zBike.scale - 1.0) < 1e-6);
+  assert.equal(zBike.baseYawOffset, 0);
+  assert.ok(Math.abs(-0.35 * zBike.scale + zBike.offsetY) < 1e-6);
+  assert.ok(Math.abs(zBike.scaledLength - 2.2) < 1e-6);
+  assert.ok(zBike.headlightY > 0.7 && zBike.headlightY < 1.2);
+
+  // X-aligned motorcycle authored in centimeters (length 215cm)
+  const xBike = computeVehicleGroundingTransform({
+    minX: -107.5,
+    maxX: 107.5,
+    minY: 5,
+    maxY: 125,
+    minZ: -38,
+    maxZ: 38,
+    targetLengthMeters: 2.15,
+  });
+  assert.ok(Math.abs(xBike.scale - 0.01) < 1e-6);
+  assert.ok(Math.abs(xBike.baseYawOffset - Math.PI / 2) < 1e-6);
+  assert.ok(Math.abs(5 * xBike.scale + xBike.offsetY) < 1e-6);
+
+  // Degenerate zero-size bounding box falls back safely
+  const fallback = computeVehicleGroundingTransform({
+    minX: 0,
+    maxX: 0,
+    minY: 0,
+    maxY: 0,
+    minZ: 0,
+    maxZ: 0,
+  });
+  assert.equal(fallback.scale, 1);
+  assert.equal(fallback.offsetY, 0);
+});
+
+

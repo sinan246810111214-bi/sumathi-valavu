@@ -57,3 +57,35 @@
 .animate-jumpscare {
   animation: jumpscareShake 0.14s infinite linear;
 }
+
+@keyframes fearHeartbeatPulse {
+  0% {
+    opacity: var(--fear-min-opacity, 0.3);
+    transform: scale(1);
+  }
+  14% {
+    opacity: var(--fear-max-opacity, 0.92);
+    transform: scale(1.008);
+  }
+  28% {
+    opacity: var(--fear-mid-opacity, 0.48);
+    transform: scale(1.002);
+  }
+  42% {
+    opacity: var(--fear-dub-opacity, 0.78);
+    transform: scale(1.005);
+  }
+  68%,
+  100% {
+    opacity: var(--fear-min-opacity, 0.3);
+    transform: scale(1);
+  }
+}
+
+.animate-fear-pulse {
+  animation-name: fearHeartbeatPulse;
+  animation-timing-function: ease-in-out;
+  animation-iteration-count: infinite;
+  will-change: opacity, transform;
+}
+

@@ -21,6 +21,7 @@ export interface WorldInteractable {
   position: THREE.Vector3;
   radius: number;
   mesh?: THREE.Object3D;
+  baseY?: number;
   collected?: boolean;
   hideLookDir?: THREE.Vector3;
 }
@@ -38,16 +39,17 @@ export interface BuiltWorld {
   streetlights: StreetlightPole[];
   pooledStreetLights: THREE.PointLight[];
   bikeGroup: THREE.Group;
+  bikeLeanGroup: THREE.Group;
   bikeHeadlightLight: THREE.PointLight;
+  bikeHeadlightSpot: THREE.SpotLight;
+  bikeHeadlightTarget: THREE.Object3D;
   bikeHeadlightBulb: THREE.Mesh;
   bikeHeadlightCone: THREE.Mesh;
   stoneLampFlameGroup: THREE.Group;
   stoneLampLight: THREE.PointLight;
   thattukadaLight: THREE.PointLight;
   sumathiGroup: THREE.Group;
-  sumathiRimLight: THREE.PointLight;
   illusionGroup: THREE.Group;
-  illusionLight: THREE.PointLight;
   illusionPos: THREE.Vector3;
   moonMesh: THREE.Sprite;
   mistPoints: THREE.Points;
@@ -717,7 +719,9 @@ function buildInstancedForest(
 }
 
 /**
- * 0m Landmark: Stalled 3D Motorcycle with flickering amber headlight & wet road reflection.
+ * 0m Landmark & Rideable Vehicle Host: Grounded host group for the realistic 3D motorcycle GLB
+ * (loaded asynchronously in SumathiValavuEngine via GLTFLoader), with a lean/tilt pivot,
+ * directional headlight SpotLight beam, volumetric cone, and contact shadow.
  */
 function buildBrokenMotorcycle(
   scene: THREE.Scene,
@@ -726,98 +730,33 @@ function buildBrokenMotorcycle(
   disposables: { geometries: THREE.BufferGeometry[]; materials: THREE.Material[] }
 ): {
   group: THREE.Group;
+  leanGroup: THREE.Group;
   headlightLight: THREE.PointLight;
+  headlightSpot: THREE.SpotLight;
+  headlightTarget: THREE.Object3D;
   headlightBulb: THREE.Mesh;
   headlightCone: THREE.Mesh;
 } {
   const group = new THREE.Group();
+  group.name = 'PlayerMotorcycleGroup';
   const pt = roadToWorld(5.2, 2.05);
   const tan = getRoadTangent(5.2);
-  group.position.set(pt.x, pt.y + 0.02, pt.z);
+  group.position.set(pt.x, pt.y, pt.z);
   group.rotation.y = Math.atan2(tan.x, tan.z) - 0.08;
 
-  const tireMat = new THREE.MeshStandardMaterial({ color: 0x141517, roughness: 0.9, metalness: 0.05 });
-  const chromeMat = new THREE.MeshStandardMaterial({ color: 0xc8ced6, roughness: 0.18, metalness: 0.9 });
-  const tankMat = new THREE.MeshPhysicalMaterial({
-    color: 0x7a161d,
-    roughness: 0.22,
-    metalness: 0.4,
-    clearcoat: 0.9,
-    clearcoatRoughness: 0.12,
-  });
-  const seatMat = new THREE.MeshStandardMaterial({ color: 0x1d1b19, roughness: 0.85, metalness: 0.05 });
-  const engineMat = new THREE.MeshStandardMaterial({ color: 0x2c3036, roughness: 0.45, metalness: 0.74 });
-  const tailLightMat = new THREE.MeshBasicMaterial({ color: 0xff3b2f });
+  // Inner lean/tilt pivot centered on the tire contact line (y = 0)
+  const leanGroup = new THREE.Group();
+  leanGroup.name = 'PlayerMotorcycleLeanGroup';
+  group.add(leanGroup);
 
-  const wheelGeo = new THREE.TorusGeometry(0.34, 0.09, 10, 18);
-  const hubGeo = new THREE.CylinderGeometry(0.14, 0.14, 0.14, 10);
-  hubGeo.rotateX(Math.PI / 2);
-
-  for (const zOff of [-0.72, 0.72]) {
-    const wheel = new THREE.Mesh(wheelGeo, tireMat);
-    wheel.position.set(0, 0.42, zOff);
-    wheel.rotation.y = Math.PI / 2;
-    const hub = new THREE.Mesh(hubGeo, chromeMat);
-    hub.position.set(0, 0.42, zOff);
-    hub.rotation.y = Math.PI / 2;
-    group.add(wheel, hub);
-  }
-
-  const engineGeo = new THREE.BoxGeometry(0.34, 0.38, 0.56);
-  const engine = new THREE.Mesh(engineGeo, engineMat);
-  engine.position.set(0, 0.56, 0);
-  group.add(engine);
-
-  const tankGeo = new THREE.CapsuleGeometry(0.2, 0.42, 6, 12);
-  tankGeo.rotateX(Math.PI / 2);
-  const tank = new THREE.Mesh(tankGeo, tankMat);
-  tank.position.set(0, 0.94, 0.22);
-  group.add(tank);
-
-  const seatGeo = new THREE.BoxGeometry(0.32, 0.14, 0.72);
-  const seat = new THREE.Mesh(seatGeo, seatMat);
-  seat.position.set(0, 0.85, -0.34);
-  group.add(seat);
-
-  const tailGeo = new THREE.BoxGeometry(0.14, 0.07, 0.06);
-  const tailLight = new THREE.Mesh(tailGeo, tailLightMat);
-  tailLight.position.set(0, 0.79, -0.82);
-  group.add(tailLight);
-
-  const forkGeo = new THREE.CylinderGeometry(0.032, 0.032, 0.86, 8);
-  for (const sx of [-0.11, 0.11]) {
-    const fork = new THREE.Mesh(forkGeo, chromeMat);
-    fork.position.set(sx, 0.78, 0.62);
-    fork.rotation.x = -0.32;
-    group.add(fork);
-  }
-
-  const handleGeo = new THREE.CylinderGeometry(0.022, 0.022, 0.82, 8);
-  handleGeo.rotateZ(Math.PI / 2);
-  const handlebar = new THREE.Mesh(handleGeo, chromeMat);
-  handlebar.position.set(0, 1.15, 0.48);
-  group.add(handlebar);
-
-  const exhaustGeo = new THREE.CylinderGeometry(0.045, 0.055, 1.05, 8);
-  exhaustGeo.rotateX(Math.PI / 2);
-  const exhaust = new THREE.Mesh(exhaustGeo, chromeMat);
-  exhaust.position.set(0.22, 0.4, -0.32);
-  group.add(exhaust);
-
-  const hlHousingGeo = new THREE.CylinderGeometry(0.12, 0.09, 0.18, 12);
-  hlHousingGeo.rotateX(Math.PI / 2);
-  const hlHousing = new THREE.Mesh(hlHousingGeo, chromeMat);
-  hlHousing.position.set(0, 1.02, 0.68);
-  group.add(hlHousing);
-
-  const hlBulbGeo = new THREE.CircleGeometry(0.11, 14);
+  const hlBulbGeo = new THREE.CircleGeometry(0.085, 14);
   const hlBulbMat = new THREE.MeshBasicMaterial({ color: 0xffd27a });
   const headlightBulb = new THREE.Mesh(hlBulbGeo, hlBulbMat);
-  headlightBulb.position.set(0, 1.02, 0.78);
-  group.add(headlightBulb);
+  headlightBulb.position.set(0, 0.92, 0.92);
+  leanGroup.add(headlightBulb);
 
-  const coneGeo = new THREE.ConeGeometry(1.25, 6.8, 24, 1, true);
-  coneGeo.translate(0, -3.4, 0);
+  const coneGeo = new THREE.ConeGeometry(1.35, 8.2, 24, 1, true);
+  coneGeo.translate(0, -4.1, 0);
   coneGeo.rotateX(-Math.PI / 2);
   const coneMat = new THREE.MeshBasicMaterial({
     color: 0xffc663,
@@ -829,15 +768,31 @@ function buildBrokenMotorcycle(
     blending: THREE.AdditiveBlending,
   });
   const headlightCone = new THREE.Mesh(coneGeo, coneMat);
-  headlightCone.position.set(0, 1.0, 0.82);
-  headlightCone.rotation.x = 0.08;
-  group.add(headlightCone);
+  headlightCone.position.set(0, 0.92, 0.95);
+  headlightCone.rotation.x = 0.09;
+  leanGroup.add(headlightCone);
 
-  const headlightLight = new THREE.PointLight(0xffb84d, 10.5, 24, 1.45);
-  headlightLight.position.set(0, 1.15, 2.4);
-  group.add(headlightLight);
+  // Soft warm headlamp bounce spill around the front tire & wet asphalt
+  const headlightLight = new THREE.PointLight(0xffb84d, 10.5, 18, 1.5);
+  headlightLight.position.set(0, 1.0, 1.85);
+  leanGroup.add(headlightLight);
 
-  group.add(makeContactShadow(textures.contactShadow, 1.2));
+  // Focused forward motorcycle headlight beam slicing through the thick dark fog
+  const headlightSpot = new THREE.SpotLight(
+    0xffd996,
+    46,
+    56,
+    Math.PI / 4.2,
+    0.5,
+    1.15
+  );
+  headlightSpot.position.set(0, 0.96, 0.98);
+  const headlightTarget = new THREE.Object3D();
+  headlightTarget.position.set(0, 0.32, 16.0);
+  leanGroup.add(headlightSpot, headlightTarget);
+  headlightSpot.target = headlightTarget;
+
+  group.add(makeContactShadow(textures.contactShadow, 1.35));
   scene.add(group);
 
   interactables.push({
@@ -850,32 +805,18 @@ function buildBrokenMotorcycle(
     mesh: group,
   });
 
-  disposables.geometries.push(
-    wheelGeo,
-    hubGeo,
-    engineGeo,
-    tankGeo,
-    seatGeo,
-    tailGeo,
-    forkGeo,
-    handleGeo,
-    exhaustGeo,
-    hlHousingGeo,
-    hlBulbGeo,
-    coneGeo
-  );
-  disposables.materials.push(
-    tireMat,
-    chromeMat,
-    tankMat,
-    seatMat,
-    engineMat,
-    tailLightMat,
-    hlBulbMat,
-    coneMat
-  );
+  disposables.geometries.push(hlBulbGeo, coneGeo);
+  disposables.materials.push(hlBulbMat, coneMat);
 
-  return { group, headlightLight, headlightBulb, headlightCone };
+  return {
+    group,
+    leanGroup,
+    headlightLight,
+    headlightSpot,
+    headlightTarget,
+    headlightBulb,
+    headlightCone,
+  };
 }
 
 /**
@@ -980,6 +921,34 @@ function buildPickupMesh(
     g.add(pendant, chain);
     disposables.geometries.push(pendantGeo, chainGeo);
     disposables.materials.push(goldMat);
+  } else if (kind === 'workshop_key') {
+    // Gleaming vintage brass key (bow ring + shaft + teeth)
+    const brassMat = new THREE.MeshStandardMaterial({
+      color: 0xe6b852,
+      emissive: 0x7c5310,
+      emissiveIntensity: 0.78,
+      metalness: 0.9,
+      roughness: 0.24,
+    });
+    const bowGeo = new THREE.TorusGeometry(0.068, 0.016, 8, 16);
+    bowGeo.rotateX(Math.PI / 2);
+    const shaftGeo = new THREE.CylinderGeometry(0.015, 0.015, 0.2, 8);
+    shaftGeo.rotateZ(Math.PI / 2);
+    const tooth1Geo = new THREE.BoxGeometry(0.025, 0.014, 0.055);
+    const tooth2Geo = new THREE.BoxGeometry(0.022, 0.014, 0.04);
+
+    const bow = new THREE.Mesh(bowGeo, brassMat);
+    bow.position.set(-0.09, 0.06, 0);
+    const shaft = new THREE.Mesh(shaftGeo, brassMat);
+    shaft.position.set(0.06, 0.06, 0);
+    const tooth1 = new THREE.Mesh(tooth1Geo, brassMat);
+    tooth1.position.set(0.11, 0.06, 0.032);
+    const tooth2 = new THREE.Mesh(tooth2Geo, brassMat);
+    tooth2.position.set(0.145, 0.06, 0.024);
+
+    g.add(bow, shaft, tooth1, tooth2);
+    disposables.geometries.push(bowGeo, shaftGeo, tooth1Geo, tooth2Geo);
+    disposables.materials.push(brassMat);
   } else {
     const boxGeo = new THREE.BoxGeometry(0.2, 0.07, 0.14);
     const boxMat = new THREE.MeshStandardMaterial({
@@ -998,6 +967,22 @@ function buildPickupMesh(
     disposables.geometries.push(boxGeo, strikeGeo);
     disposables.materials.push(boxMat, strikeMat);
   }
+
+  // Subtle glowing pickup halo ring so items & spare batteries read cleanly in the flashlight beam
+  const haloGeo = new THREE.RingGeometry(0.16, 0.22, 20);
+  haloGeo.rotateX(-Math.PI / 2);
+  const haloMat = new THREE.MeshBasicMaterial({
+    color: kind === 'battery' ? 0x3be085 : 0xf4c362,
+    transparent: true,
+    opacity: 0.42,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+  });
+  const halo = new THREE.Mesh(haloGeo, haloMat);
+  halo.position.y = 0.015;
+  g.add(halo);
+  disposables.geometries.push(haloGeo);
+  disposables.materials.push(haloMat);
 
   return g;
 }
@@ -1119,10 +1104,26 @@ function buildWaitingShed(
     id: 'pickup_extra_battery',
     kind: 'battery',
     labelMl: 'എക്സ്ട്രാ ബാറ്ററി സെൽ എടുക്കുക',
-    sublabelMl: 'ടോർച്ച് ബാറ്ററി +70% ചാർജ്',
+    sublabelMl: 'ടോർച്ച് റീചാർജ് / ഇൻവെന്ററിയിൽ സൂക്ഷിക്കാം',
     position: batWorld.clone(),
     radius: 3.4,
     mesh: batMesh,
+  });
+
+  const keyMesh = buildPickupMesh('workshop_key', disposables);
+  const keyWorld = new THREE.Vector3(0.86, 0.72, 0.15).applyMatrix4(group.matrixWorld);
+  keyMesh.position.copy(keyWorld);
+  scene.add(keyMesh);
+
+  interactables.push({
+    id: 'pickup_workshop_key',
+    kind: 'item',
+    itemId: 'workshop_key',
+    labelMl: 'പഴയ പിച്ചള താക്കോൽ എടുക്കുക',
+    sublabelMl: 'വർക്ക്ഷോപ്പ് ഷെഡ് താക്കോൽ',
+    position: keyWorld.clone(),
+    radius: 3.4,
+    mesh: keyMesh,
   });
 
   const hideWorld = new THREE.Vector3(0.4, 1.1, 2.0).applyMatrix4(group.matrixWorld);
@@ -1714,185 +1715,34 @@ function buildStreetlights(
 }
 
 /**
- * Enhanced Sumathi 3D Spectral Figure (layered flowing white saree, kasavu hem, draped veil, eerie pale glow).
+ * Host group for the realistic Sumathi 3D FBX model (loaded asynchronously in SumathiValavuEngine).
+ * No constant glow light is attached so she emerges eerily out of the thick dark fog
+ * only when illuminated by the player's flashlight or vehicle headlight.
  */
-function buildSumathiEntity(
-  scene: THREE.Scene,
-  disposables: { geometries: THREE.BufferGeometry[]; materials: THREE.Material[] }
-): { group: THREE.Group; rimLight: THREE.PointLight } {
+function buildSumathiEntity(scene: THREE.Scene): { group: THREE.Group } {
   const group = new THREE.Group();
-
-  const sareeMat = new THREE.MeshStandardMaterial({
-    color: 0xe2e0d8,
-    emissive: 0x202d3a,
-    emissiveIntensity: 0.5,
-    roughness: 0.82,
-  });
-  const veilMat = new THREE.MeshStandardMaterial({
-    color: 0xd8e2ec,
-    emissive: 0x263848,
-    emissiveIntensity: 0.42,
-    transparent: true,
-    opacity: 0.55,
-    side: THREE.DoubleSide,
-    depthWrite: false,
-    roughness: 0.78,
-  });
-  const kasavuMat = new THREE.MeshStandardMaterial({
-    color: 0xa68948,
-    roughness: 0.48,
-    metalness: 0.45,
-  });
-  const skinMat = new THREE.MeshStandardMaterial({
-    color: 0xb2bebe,
-    emissive: 0x1a2830,
-    emissiveIntensity: 0.38,
-    roughness: 0.7,
-  });
-  const hairMat = new THREE.MeshStandardMaterial({
-    color: 0x07080a,
-    roughness: 0.96,
-  });
-  const eyeSocketMat = new THREE.MeshBasicMaterial({ color: 0x050507 });
-  const eyeGlintMat = new THREE.MeshBasicMaterial({ color: 0xc2e8ff });
-
-  // Flowing pleated white saree skirt
-  const skirtGeo = new THREE.CylinderGeometry(0.18, 0.5, 1.3, 14, 1, false);
-  const skirt = new THREE.Mesh(skirtGeo, sareeMat);
-  skirt.position.y = 0.72;
-  group.add(skirt);
-
-  // Outer translucent floating spectral saree veil
-  const veilGeo = new THREE.CylinderGeometry(0.24, 0.62, 1.48, 12, 1, true);
-  const veil = new THREE.Mesh(veilGeo, veilMat);
-  veil.position.y = 0.86;
-  group.add(veil);
-
-  // Faded Kasavu gold border near hem
-  const hemGeo = new THREE.CylinderGeometry(0.47, 0.51, 0.11, 14);
-  const hem = new THREE.Mesh(hemGeo, kasavuMat);
-  hem.position.y = 0.14;
-  group.add(hem);
-
-  // Draped torso + diagonal saree pallu
-  const torsoGeo = new THREE.CylinderGeometry(0.2, 0.16, 0.54, 10);
-  const torso = new THREE.Mesh(torsoGeo, sareeMat);
-  torso.position.y = 1.48;
-  group.add(torso);
-
-  const palluGeo = new THREE.BoxGeometry(0.18, 0.66, 0.28);
-  const pallu = new THREE.Mesh(palluGeo, sareeMat);
-  pallu.position.set(-0.14, 1.46, 0.04);
-  pallu.rotation.z = 0.24;
-  group.add(pallu);
-
-  // Pale ghostly head & eerie hollow eyes with pinpoint pale reflection
-  const headGeo = new THREE.SphereGeometry(0.155, 12, 12);
-  const head = new THREE.Mesh(headGeo, skinMat);
-  head.position.set(0, 1.9, 0.02);
-  group.add(head);
-
-  const eyeGeo = new THREE.SphereGeometry(0.028, 6, 6);
-  const pupilGeo = new THREE.SphereGeometry(0.009, 6, 6);
-  for (const ex of [-0.052, 0.052]) {
-    const eye = new THREE.Mesh(eyeGeo, eyeSocketMat);
-    eye.position.set(ex, 1.92, 0.138);
-    const glint = new THREE.Mesh(pupilGeo, eyeGlintMat);
-    glint.position.set(ex, 1.922, 0.162);
-    group.add(eye, glint);
-  }
-
-  // Long dark tangled hair curtain
-  const hairBackGeo = new THREE.ConeGeometry(0.26, 0.92, 10);
-  const hairBack = new THREE.Mesh(hairBackGeo, hairMat);
-  hairBack.position.set(0, 1.7, -0.06);
-  group.add(hairBack);
-
-  const hairLockGeo = new THREE.BoxGeometry(0.065, 0.54, 0.08);
-  for (const hx of [-0.125, 0.125]) {
-    const lock = new THREE.Mesh(hairLockGeo, hairMat);
-    lock.position.set(hx, 1.72, 0.09);
-    group.add(lock);
-  }
-
-  // Outstretched pale ghostly arms reaching forward
-  const armGeo = new THREE.CylinderGeometry(0.04, 0.03, 0.68, 8);
-  armGeo.rotateX(Math.PI / 2 - 0.35);
-  for (const ax of [-0.24, 0.24]) {
-    const arm = new THREE.Mesh(armGeo, skinMat);
-    arm.position.set(ax, 1.52, 0.28);
-    group.add(arm);
-  }
-
-  const rimLight = new THREE.PointLight(0x90c2e0, 2.8, 12, 1.7);
-  rimLight.position.set(0, 1.55, 0.45);
-  group.add(rimLight);
-
+  group.name = 'SumathiEntityGroup';
   group.visible = false;
   scene.add(group);
-
-  disposables.geometries.push(
-    skirtGeo,
-    veilGeo,
-    hemGeo,
-    torsoGeo,
-    palluGeo,
-    headGeo,
-    eyeGeo,
-    pupilGeo,
-    hairBackGeo,
-    hairLockGeo,
-    armGeo
-  );
-  disposables.materials.push(
-    sareeMat,
-    veilMat,
-    kasavuMat,
-    skinMat,
-    hairMat,
-    eyeSocketMat,
-    eyeGlintMat
-  );
-
-  return { group, rimLight };
+  return { group };
 }
 
 /**
- * Illusion Trap ("വ്യാജ സഹായം") placed at ~575m off the foggy curve.
+ * Illusion Trap ("വ്യാജ സഹായം") host group placed at ~575m off the foggy curve.
+ * Populated with a cloned animated FBX instance of Sumathi (no bright glowing beacon).
  */
-function buildIllusionTrap(
-  scene: THREE.Scene,
-  disposables: { geometries: THREE.BufferGeometry[]; materials: THREE.Material[] }
-): { group: THREE.Group; light: THREE.PointLight; pos: THREE.Vector3 } {
+function buildIllusionTrap(scene: THREE.Scene): {
+  group: THREE.Group;
+  pos: THREE.Vector3;
+} {
   const group = new THREE.Group();
+  group.name = 'SumathiIllusionGroup';
   const pt = roadToWorld(575, -5.8);
   const pos = new THREE.Vector3(pt.x, pt.y, pt.z);
   group.position.copy(pos);
-
-  const shadowMat = new THREE.MeshStandardMaterial({ color: 0x16191e, roughness: 0.9 });
-  const bodyGeo = new THREE.CylinderGeometry(0.16, 0.28, 1.55, 8);
-  const body = new THREE.Mesh(bodyGeo, shadowMat);
-  body.position.y = 0.78;
-  const headGeo = new THREE.SphereGeometry(0.15, 8, 8);
-  const head = new THREE.Mesh(headGeo, shadowMat);
-  head.position.y = 1.72;
-
-  const lanternGeo = new THREE.OctahedronGeometry(0.14, 0);
-  const lanternMat = new THREE.MeshBasicMaterial({ color: 0xffc15c });
-  const lantern = new THREE.Mesh(lanternGeo, lanternMat);
-  lantern.position.set(0.32, 1.25, 0.25);
-
-  const light = new THREE.PointLight(0xffb14a, 6.5, 16, 1.5);
-  light.position.set(0.32, 1.3, 0.3);
-
-  group.add(body, head, lantern, light);
   group.visible = false;
   scene.add(group);
-
-  disposables.geometries.push(bodyGeo, headGeo, lanternGeo);
-  disposables.materials.push(shadowMat, lanternMat);
-
-  return { group, light, pos };
+  return { group, pos };
 }
 
 /**
@@ -2028,27 +1878,63 @@ export function buildSumathiWorld(
   const kavu = buildKavuAndStoneLamp(scene, textures, interactables, disposables);
   const thattukadaLight = buildThattukada(scene, textures, disposables);
   const lights = buildStreetlights(scene, textures, disposables);
-  const sumathi = buildSumathiEntity(scene, disposables);
-  const illusion = buildIllusionTrap(scene, disposables);
+  const sumathi = buildSumathiEntity(scene);
+  const illusion = buildIllusionTrap(scene);
   const moonMesh = buildNightMoon(scene, textures, disposables);
   const mist = buildMistParticles(scene, textures, disposables);
   const rain = buildRainStreaks(scene, disposables);
+
+  // Early-road Spare Battery #0 resting on a wet stone ledge at 90m so players discover battery management early
+  const earlyBatPt = roadToWorld(90, -4.35);
+  const earlyLedgeGeo = new THREE.BoxGeometry(0.75, 0.45, 0.75);
+  const earlyLedgeMat = new THREE.MeshStandardMaterial({
+    color: 0x3b3d40,
+    roughness: 0.92,
+  });
+  const earlyLedge = new THREE.Mesh(earlyLedgeGeo, earlyLedgeMat);
+  earlyLedge.position.set(earlyBatPt.x, earlyBatPt.y + 0.22, earlyBatPt.z);
+  scene.add(earlyLedge);
+  disposables.geometries.push(earlyLedgeGeo);
+  disposables.materials.push(earlyLedgeMat);
+
+  const earlyBatMesh = buildPickupMesh('battery', disposables);
+  const earlyBatWorld = new THREE.Vector3(earlyBatPt.x, earlyBatPt.y + 0.46, earlyBatPt.z);
+  earlyBatMesh.position.copy(earlyBatWorld);
+  scene.add(earlyBatMesh);
+
+  interactables.push({
+    id: 'pickup_extra_battery_early',
+    kind: 'battery',
+    labelMl: 'എക്സ്ട്രാ ബാറ്ററി സെൽ എടുക്കുക',
+    sublabelMl: 'ടോർച്ച് റീചാർജ് / ഇൻവെന്ററിയിൽ സൂക്ഷിക്കാം',
+    position: earlyBatWorld.clone(),
+    radius: 3.5,
+    mesh: earlyBatMesh,
+  });
+
+  // Record baseY on all collectible 3D pickup meshes for smooth floating hover animation
+  for (const item of interactables) {
+    if (item.mesh) {
+      item.baseY = item.mesh.position.y;
+    }
+  }
 
   return {
     interactables,
     streetlights: lights.poles,
     pooledStreetLights: lights.pooledLights,
     bikeGroup: bike.group,
+    bikeLeanGroup: bike.leanGroup,
     bikeHeadlightLight: bike.headlightLight,
+    bikeHeadlightSpot: bike.headlightSpot,
+    bikeHeadlightTarget: bike.headlightTarget,
     bikeHeadlightBulb: bike.headlightBulb,
     bikeHeadlightCone: bike.headlightCone,
     stoneLampFlameGroup: kavu.flameGroup,
     stoneLampLight: kavu.lampLight,
     thattukadaLight,
     sumathiGroup: sumathi.group,
-    sumathiRimLight: sumathi.rimLight,
     illusionGroup: illusion.group,
-    illusionLight: illusion.light,
     illusionPos: illusion.pos,
     moonMesh,
     mistPoints: mist.points,

@@ -16,6 +16,7 @@ export type InventoryItemId =
   | 'clue_newspaper'
   | 'clue_diary'
   | 'clue_locket'
+  | 'workshop_key'
   | 'spark_plug'
   | 'petrol_can'
   | 'matchbox';
@@ -29,6 +30,26 @@ export type InteractableKind =
 
 export interface ClueLore {
   id: 'clue_newspaper' | 'clue_diary' | 'clue_locket';
+  title: string;
+  subtitle: string;
+  dateLabel: string;
+  body: string;
+}
+
+export type LandmarkJournalId =
+  | 'landmark_start'
+  | 'landmark_waiting_shed'
+  | 'landmark_workshop'
+  | 'landmark_kavu'
+  | 'landmark_final_bend'
+  | 'landmark_thattukada';
+
+export type JournalEntryId = LandmarkJournalId | ClueLore['id'];
+
+export interface JournalEntry {
+  id: JournalEntryId;
+  kind: 'landmark' | 'note';
+  meterLabel: string;
   title: string;
   subtitle: string;
   dateLabel: string;
@@ -67,6 +88,7 @@ export interface HudSnapshot {
   objectiveHint: string;
   warningAlert: string | null;
   battery: number; // 0..100
+  spareBatteries: number;
   flashlightOn: boolean;
   stamina: number; // 0..100
   fear: number; // 0..100
@@ -77,6 +99,9 @@ export interface HudSnapshot {
   isPointerLocked: boolean;
   sumathiMode: SumathiMode;
   inventory: InventoryItemId[];
+  inventoryOpen: boolean;
+  journalEntries: JournalEntryId[];
+  unreadJournalCount: number;
   prompt: InteractPrompt | null;
   toastMessage: string | null;
   activeClue: ClueLore | null;

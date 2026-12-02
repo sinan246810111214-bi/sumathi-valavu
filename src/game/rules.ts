@@ -2,6 +2,9 @@ import type {
   ClueLore,
   EndingType,
   InventoryItemId,
+  JournalEntry,
+  JournalEntryId,
+  LandmarkJournalId,
   SumathiMode,
 } from './types';
 
@@ -29,48 +32,80 @@ export const CLUE_LORE: Record<ClueLore['id'], ClueLore> = {
   },
 };
 
+export type ItemCategory = 'note' | 'key' | 'tool';
+
 export interface ItemMeta {
   id: InventoryItemId;
   nameMl: string;
   shortMl: string;
+  category: ItemCategory;
+  descriptionMl: string;
+  locationHintMl: string;
   isClue: boolean;
 }
 
 export const ITEM_CATALOG: Record<InventoryItemId, ItemMeta> = {
   clue_newspaper: {
     id: 'clue_newspaper',
-    nameMl: 'പത്രക്കട്ടിംഗ്',
+    nameMl: 'പത്രക്കട്ടിംഗ് (1953)',
     shortMl: 'ക്ലൂ 1',
+    category: 'note',
+    descriptionMl: 'മൈലമൂട് കൊടുംവളവിലെ ദുരന്തത്തെക്കുറിച്ചുള്ള പഴയ പത്രവാർത്ത.',
+    locationHintMl: '200m പഴയ വെയിറ്റിംഗ് ഷെഡ്',
     isClue: true,
   },
   clue_diary: {
     id: 'clue_diary',
-    nameMl: 'ഡയറി പേജ്',
+    nameMl: 'ടാപ്പറുടെ ഡയറി പേജ്',
     shortMl: 'ക്ലൂ 2',
+    category: 'note',
+    descriptionMl: 'സുമതിയെ അതിജീവിക്കാനും കൽവിളക്ക് തെളിയിക്കാനുമുള്ള മുന്നറിയിപ്പ് കുറിപ്പ്.',
+    locationHintMl: '450m വർക്ക്ഷോപ്പ് ഷെഡ്',
     isClue: true,
   },
   clue_locket: {
     id: 'clue_locket',
-    nameMl: 'ലോക്കറ്റ്',
+    nameMl: 'സുമതിയുടെ ലോക്കറ്റ്',
     shortMl: 'ക്ലൂ 3',
+    category: 'note',
+    descriptionMl: 'ആൽമരച്ചുവട്ടിൽ മറഞ്ഞിരുന്ന സുമതിയുടെ സ്വർണ്ണ ലോക്കറ്റും സന്ദേശവും.',
+    locationHintMl: '650m പഴയ കാവ്',
     isClue: true,
+  },
+  workshop_key: {
+    id: 'workshop_key',
+    nameMl: 'പഴയ പിച്ചള താക്കോൽ',
+    shortMl: 'താക്കോൽ',
+    category: 'key',
+    descriptionMl: 'തുരുമ്പിച്ച പഴയ വർക്ക്ഷോപ്പ് ഷെഡിന്റെ താക്കോൽ — ഷെഡിലെ സാധനങ്ങൾ ശേഖരിക്കാൻ സഹായിക്കും.',
+    locationHintMl: '200m വെയിറ്റിംഗ് ഷെഡ് ബെഞ്ച്',
+    isClue: false,
   },
   spark_plug: {
     id: 'spark_plug',
     nameMl: 'സ്പാർക്ക് പ്ലഗ്',
     shortMl: 'സ്പാർക്ക്',
+    category: 'tool',
+    descriptionMl: '0m-ൽ കേടായ ബൈക്ക് വീണ്ടും സ്റ്റാർട്ടാക്കാൻ ആവശ്യമായ സ്പാർക്ക് പ്ലഗ്.',
+    locationHintMl: '450m വർക്ക്ഷോപ്പ് ഷെഡ്',
     isClue: false,
   },
   petrol_can: {
     id: 'petrol_can',
     nameMl: 'പെട്രോൾ ക്യാൻ',
     shortMl: 'പെട്രോൾ',
+    category: 'tool',
+    descriptionMl: 'ബൈക്ക് ഓടിച്ച് കൊടുംവളവ് കടക്കാൻ ആവശ്യമായ ഇന്ധനം.',
+    locationHintMl: '450m വർക്ക്ഷോപ്പ് ഷെഡ്',
     isClue: false,
   },
   matchbox: {
     id: 'matchbox',
     nameMl: 'തീപ്പെട്ടി',
     shortMl: 'തീപ്പെട്ടി',
+    category: 'tool',
+    descriptionMl: '650m കാവിലെ അണഞ്ഞ കൽവിളക്ക് തെളിയിക്കാനുള്ള തീപ്പെട്ടി.',
+    locationHintMl: '650m പഴയ കാവ്',
     isClue: false,
   },
 };
@@ -109,6 +144,127 @@ export const ENDING_NARRATIVES: Record<EndingType, EndingNarrative> = {
       'മൂന്ന് തെളിവുകളിലൂടെ സുമതിയുടെ വേദന തിരിച്ചറിഞ്ഞ് നിങ്ങൾ പഴയ കാവിലെ കൽവിളക്കിൽ ദീപം തെളിയിച്ചു. സ്വർണ്ണജ്വാല പടർന്ന നിമിഷം കനത്ത കോടമഞ്ഞ് വഴിമാറി, ആകാശത്ത് പുലർച്ചെയുടെ ഇളംവെളിച്ചം പരന്നു. ചിലങ്കയുടെ ശബ്ദം ശാന്തമായ കാറ്റിലലിഞ്ഞു—വർഷങ്ങളായി അലഞ്ഞിരുന്ന ആത്മാവിന് ഒടുവിൽ മോക്ഷം ലഭിച്ചു.',
   },
 };
+
+export const JOURNAL_CATALOG: Record<JournalEntryId, JournalEntry> = {
+  landmark_start: {
+    id: 'landmark_start',
+    kind: 'landmark',
+    meterLabel: '0m',
+    title: 'കേടായ ബൈക്ക് — കൊടുംവളവിന്റെ തുടക്കം',
+    subtitle: 'യാത്രാക്കുറിപ്പ് · അർദ്ധരാത്രി 12:00',
+    dateLabel: '0m · സ്റ്റാർട്ട് പോയിന്റ്',
+    body: 'മൈലമൂട് കാട്ടുപാതയിൽ വച്ച് എന്റെ ബൈക്ക് പെട്ടെന്ന് ഓഫായി. മൊബൈലിൽ റേഞ്ച് ഒട്ടും ഇല്ല. മുന്നിൽ 950 മീറ്റർ അകലെ മെയിൻ റോഡിലെ തട്ടുകടയിലെത്തുക, അല്ലെങ്കിൽ 450m വർക്ക്ഷോപ്പിൽ നിന്ന് സ്പാർക്ക് പ്ലഗ്ഗും പെട്രോളും കൊണ്ടുവന്ന് ബൈക്ക് നന്നാക്കുക—അതാണ് ഇപ്പോൾ മുന്നിലുള്ള വഴി.',
+  },
+  landmark_waiting_shed: {
+    id: 'landmark_waiting_shed',
+    kind: 'landmark',
+    meterLabel: '200m',
+    title: 'പഴയ ബസ് വെയിറ്റിംഗ് ഷെഡ്',
+    subtitle: 'സ്ഥല നിരീക്ഷണം · 200m',
+    dateLabel: '200m · വെയിറ്റിംഗ് ഷെഡ്',
+    body: 'പായൽ പിടിച്ച പഴയ കോൺക്രീറ്റ് വെയിറ്റിംഗ് ഷെഡ്. മിന്നിക്കത്തുന്ന ട്യൂബ് ലൈറ്റിന് താഴെ തണുത്ത ബെഞ്ചിൽ പഴയ പത്രക്കട്ടിംഗും തുരുമ്പിച്ച പിച്ചള താക്കോലും എക്സ്ട്രാ ബാറ്ററിയും കണ്ടു. അപകടം അടുക്കുമ്പോൾ ഈ ഷെഡിന്റെ ഇരുണ്ട മൂലയിൽ ടോർച്ച് കെടുത്തി ഒളിച്ചിരിക്കാനാകും.',
+  },
+  landmark_workshop: {
+    id: 'landmark_workshop',
+    kind: 'landmark',
+    meterLabel: '450m',
+    title: 'റബ്ബർ എസ്റ്റേറ്റ് & വർക്ക്ഷോപ്പ് ഷെഡ്',
+    subtitle: 'സ്ഥല നിരീക്ഷണം · 450m',
+    dateLabel: '450m · വർക്ക്ഷോപ്പ്',
+    body: 'തിങ്ങിനിറഞ്ഞ റബ്ബർ മരങ്ങൾക്കിടയിലെ ഉപേക്ഷിക്കപ്പെട്ട വർക്ക്ഷോപ്പ്. ഇവിടെ നിന്നാണ് ബൈക്ക് നന്നാക്കാനുള്ള സ്പാർക്ക് പ്ലഗ്ഗും പെട്രോൾ ക്യാനും റബ്ബർ ടാപ്പറുടെ ഡയറി പേജും കണ്ടെത്താനാവുക. മുന്നോട്ട് പോകുംതോറും കോടമഞ്ഞും ചിലങ്കയുടെ ശബ്ദവും കടുക്കുന്നു.',
+  },
+  landmark_kavu: {
+    id: 'landmark_kavu',
+    kind: 'landmark',
+    meterLabel: '650m',
+    title: 'പഴയ കാവും അണഞ്ഞ കൽവിളക്കും',
+    subtitle: 'സ്ഥല നിരീക്ഷണം · 650m കൊടുംവളവ്',
+    dateLabel: '650m · പഴയ കാവ്',
+    body: 'സുമതി വളവിലെ ഏറ്റവും ഭീകരമായ വളവ്. പടുകൂറ്റൻ ആൽമരത്തിന്റെ വേരുകൾക്കിടയിൽ പഴയ കാവും വർഷങ്ങളായി അണഞ്ഞുകിടക്കുന്ന കൽവിളക്കും കാണാം. മൂന്ന് തെളിവുകളും തീപ്പെട്ടിയും ശേഖരിച്ച് ഈ കൽവിളക്ക് തെളിയിച്ചാൽ ഒരുപക്ഷേ ഈ ശാപം അവസാനിച്ചേക്കാം.',
+  },
+  landmark_final_bend: {
+    id: 'landmark_final_bend',
+    kind: 'landmark',
+    meterLabel: '800m',
+    title: 'അവസാന കൊടുംവളവ്',
+    subtitle: 'അപകട മുന്നറിയിപ്പ് · 800m',
+    dateLabel: '800m · അവസാന വളവ്',
+    body: 'തട്ടുകടയിലേക്ക് ഇനി 150 മീറ്റർ മാത്രം! പക്ഷേ അവൾ എന്നെ വിടാൻ തയ്യാറല്ല—ചിലങ്കയുടെ ശബ്ദം തൊട്ടുപിന്നിൽ മുഴങ്ങുന്നു. പിന്തിരിഞ്ഞു നോക്കാതെ മുന്നിലെ ചൂടുവെളിച്ചത്തിലേക്ക് ഓടുക മാത്രമാണ് രക്ഷ.',
+  },
+  landmark_thattukada: {
+    id: 'landmark_thattukada',
+    kind: 'landmark',
+    meterLabel: '950m',
+    title: 'മെയിൻ റോഡ് തട്ടുകട',
+    subtitle: 'സുരക്ഷിത മേഖല · 950m',
+    dateLabel: '950m · തട്ടുകട',
+    body: 'ചായക്കടയിലെ മഞ്ഞ വെളിച്ചവും ആളുകളുടെ ശബ്ദവും. കൊടുംവളവിലെ ഇരുട്ടും കോടമഞ്ഞും പിന്നിലാക്കി ഒടുവിൽ മെയിൻ റോഡിൽ സുരക്ഷിതമായി എത്തിച്ചേർന്നു.',
+  },
+  clue_newspaper: {
+    id: 'clue_newspaper',
+    kind: 'note',
+    meterLabel: '200m',
+    title: CLUE_LORE.clue_newspaper.title,
+    subtitle: CLUE_LORE.clue_newspaper.subtitle,
+    dateLabel: CLUE_LORE.clue_newspaper.dateLabel,
+    body: CLUE_LORE.clue_newspaper.body,
+  },
+  clue_diary: {
+    id: 'clue_diary',
+    kind: 'note',
+    meterLabel: '450m',
+    title: CLUE_LORE.clue_diary.title,
+    subtitle: CLUE_LORE.clue_diary.subtitle,
+    dateLabel: CLUE_LORE.clue_diary.dateLabel,
+    body: CLUE_LORE.clue_diary.body,
+  },
+  clue_locket: {
+    id: 'clue_locket',
+    kind: 'note',
+    meterLabel: '650m',
+    title: CLUE_LORE.clue_locket.title,
+    subtitle: CLUE_LORE.clue_locket.subtitle,
+    dateLabel: CLUE_LORE.clue_locket.dateLabel,
+    body: CLUE_LORE.clue_locket.body,
+  },
+};
+
+interface LandmarkJournalTriggerZone {
+  id: LandmarkJournalId;
+  minMeter: number;
+  maxMeter: number;
+}
+
+const LANDMARK_JOURNAL_ZONES: readonly LandmarkJournalTriggerZone[] = [
+  { id: 'landmark_start', minMeter: 0, maxMeter: 35 },
+  { id: 'landmark_waiting_shed', minMeter: 182, maxMeter: 220 },
+  { id: 'landmark_workshop', minMeter: 430, maxMeter: 472 },
+  { id: 'landmark_kavu', minMeter: 630, maxMeter: 672 },
+  { id: 'landmark_final_bend', minMeter: 785, maxMeter: 845 },
+  { id: 'landmark_thattukada', minMeter: 932, maxMeter: 960 },
+];
+
+/**
+ * Evaluates which landmark journal entries should unlock based on the player's
+ * current distance along the 950m Sumathi Valavu road.
+ */
+export function evaluateLandmarkJournalTriggers(
+  playerMeter: number,
+  unlockedEntries: readonly JournalEntryId[]
+): LandmarkJournalId[] {
+  if (!Number.isFinite(playerMeter)) return [];
+  const newlyUnlocked: LandmarkJournalId[] = [];
+  for (const zone of LANDMARK_JOURNAL_ZONES) {
+    if (
+      playerMeter >= zone.minMeter &&
+      playerMeter <= zone.maxMeter &&
+      !unlockedEntries.includes(zone.id)
+    ) {
+      newlyUnlocked.push(zone.id);
+    }
+  }
+  return newlyUnlocked;
+}
 
 export function canRepairBike(inventory: readonly InventoryItemId[]): boolean {
   return (
@@ -180,8 +336,8 @@ export function updateBatteryAndFlicker(
   let on = flashlightOn;
 
   if (on) {
-    // Generous ~250s charge plus 3 extra battery pickups along the road
-    battery = Math.max(0, battery - dt * 0.4);
+    // Meaningful ~180s charge balanced by 4 spare battery pickups along the road
+    battery = Math.max(0, battery - dt * 0.55);
     if (battery <= 0.01) {
       battery = 0;
       on = false;
@@ -207,6 +363,65 @@ export function updateBatteryAndFlicker(
   }
 
   return { battery, flashlightOn: on, flickerMultiplier: flicker };
+}
+
+export interface SpareBatteryResult {
+  battery: number;
+  spareBatteries: number;
+  rechargedImmediately: boolean;
+  rechargedAmount: number;
+}
+
+/**
+ * Handles picking up a spare battery in the 3D world:
+ * - Immediately recharges the flashlight if battery is below `autoUseThreshold` (default 55%).
+ * - Otherwise stores the spare battery in inventory for manual recharge via [B] or Inventory [I].
+ */
+export function collectSpareBattery(
+  currentBattery: number,
+  spareBatteries: number,
+  autoUseThreshold = 55,
+  rechargeAmount = 65
+): SpareBatteryResult {
+  const clamped = Math.max(0, Math.min(100, currentBattery));
+  const spares = Math.max(0, Math.floor(spareBatteries));
+  if (clamped < autoUseThreshold) {
+    const nextBattery = Math.min(100, clamped + rechargeAmount);
+    return {
+      battery: nextBattery,
+      spareBatteries: spares,
+      rechargedImmediately: true,
+      rechargedAmount: Math.round(nextBattery - clamped),
+    };
+  }
+  return {
+    battery: clamped,
+    spareBatteries: spares + 1,
+    rechargedImmediately: false,
+    rechargedAmount: 0,
+  };
+}
+
+/**
+ * Consumes one stored spare battery to recharge the player's flashlight.
+ */
+export function useSpareBatteryCharge(
+  currentBattery: number,
+  spareBatteries: number,
+  rechargeAmount = 65
+): { battery: number; spareBatteries: number; used: boolean; gained: number } {
+  const clamped = Math.max(0, Math.min(100, currentBattery));
+  const spares = Math.max(0, Math.floor(spareBatteries));
+  if (spares <= 0 || clamped >= 99) {
+    return { battery: clamped, spareBatteries: spares, used: false, gained: 0 };
+  }
+  const nextBattery = Math.min(100, clamped + rechargeAmount);
+  return {
+    battery: nextBattery,
+    spareBatteries: spares - 1,
+    used: true,
+    gained: Math.round(nextBattery - clamped),
+  };
 }
 
 export function updateStamina(
@@ -513,3 +728,209 @@ export function computeVirtualJoystickVector(
     autoSprint,
   };
 }
+
+export interface CameraBobSwayInput {
+  phase: number; // Stride-synced gait phase (PI radians per footstep)
+  moveBlend: number; // 0..1 smoothed movement intensity
+  sprintBlend: number; // 0..1 smoothed sprint blend
+  crouchBlend: number; // 0..1 smoothed crouch blend
+  strafeInput: number; // -1..1 smoothed lateral strafe input
+  elapsed: number; // Total elapsed seconds for organic idle breathing
+  fear: number; // 0..100 player fear (accelerates subtle idle breathing)
+}
+
+export interface CameraBobSwayOutput {
+  offsetRight: number; // Camera-local horizontal sway
+  offsetUp: number; // Camera-local vertical bob + breathing
+  rollRad: number; // Subtle rhythmic gait roll + strafe tilt
+  pitchRad: number; // Subtle vertical stride pitch nod
+  torchOffsetX: number; // Complementary handheld torch lateral swing
+  torchOffsetY: number; // Complementary handheld torch vertical pump
+  torchRoll: number; // Complementary handheld torch roll sway
+}
+
+/**
+ * Pure organic first-person camera bob & sway calculation.
+ * Oscillates subtly during normal walking, dampens while crouching or idle,
+ * and intensifies cleanly in vertical bounce, lateral sway, roll, and torch swing when sprinting.
+ */
+export function computeCameraBobAndSway(
+  input: CameraBobSwayInput
+): CameraBobSwayOutput {
+  const move = Math.max(0, Math.min(1, Number.isFinite(input.moveBlend) ? input.moveBlend : 0));
+  const sprint = Math.max(0, Math.min(1, Number.isFinite(input.sprintBlend) ? input.sprintBlend : 0));
+  const crouch = Math.max(0, Math.min(1, Number.isFinite(input.crouchBlend) ? input.crouchBlend : 0));
+  const strafe = Math.max(-1, Math.min(1, Number.isFinite(input.strafeInput) ? input.strafeInput : 0));
+  const fearRatio = Math.max(0, Math.min(1, (Number.isFinite(input.fear) ? input.fear : 0) / 100));
+
+  // Blend posture amplitudes smoothly: crouch -> walk -> sprint
+  const baseAmpY = 0.044 * (1 - crouch) + 0.022 * crouch;
+  const baseAmpX = 0.032 * (1 - crouch) + 0.016 * crouch;
+  const baseRoll = 0.011 * (1 - crouch) + 0.005 * crouch;
+  const basePitch = 0.005 * (1 - crouch) + 0.0025 * crouch;
+
+  const ampY = (baseAmpY + (0.095 - baseAmpY) * sprint) * move;
+  const ampX = (baseAmpX + (0.072 - baseAmpX) * sprint) * move;
+  const ampRoll = (baseRoll + (0.028 - baseRoll) * sprint) * move;
+  const ampPitch = (basePitch + (0.014 - basePitch) * sprint) * move;
+
+  // Classic organic figure-8 human gait: lateral sway at 1x stride, vertical lift/dip at 2x stride
+  const strideSin = Math.sin(input.phase);
+  const strideCos = Math.cos(input.phase);
+  const doubleSin = Math.sin(input.phase * 2);
+  const doubleCos = Math.cos(input.phase * 2);
+
+  // Subtle organic breathing oscillation (accelerates mildly with high fear)
+  const breathRate = 1.75 + fearRatio * 1.9;
+  const breathAmp = 0.011 + fearRatio * 0.008;
+  const breathUp = Math.sin(input.elapsed * breathRate) * breathAmp;
+  const breathSway = Math.cos(input.elapsed * breathRate * 0.5) * 0.004;
+
+  const offsetRight = strideSin * ampX + breathSway * (1 - move * 0.5);
+  const offsetUp = doubleSin * ampY + breathUp;
+  const rollRad = (-strideSin * ampRoll - strafe * (0.016 + sprint * 0.012) * move) || 0;
+  const pitchRad = doubleCos * ampPitch || 0;
+
+  // Complementary handheld torch arm swing (subtle during walk, pronounced pump during sprint)
+  const torchScale = (0.018 + sprint * 0.032) * move;
+  const torchOffsetX = -strideCos * torchScale * 1.15;
+  const torchOffsetY = Math.abs(strideSin) * torchScale * 0.9 - torchScale * 0.45 + breathUp * 0.45;
+  const torchRoll = strideSin * (0.03 + sprint * 0.055) * move;
+
+  return {
+    offsetRight,
+    offsetUp,
+    rollRad,
+    pitchRad,
+    torchOffsetX,
+    torchOffsetY,
+    torchRoll,
+  };
+}
+
+export interface CharacterGroundingInput {
+  minX: number;
+  minY: number;
+  minZ: number;
+  maxX: number;
+  maxY: number;
+  maxZ: number;
+  targetHeightMeters?: number;
+}
+
+export interface CharacterGroundingTransform {
+  scale: number;
+  offsetX: number;
+  offsetY: number;
+  offsetZ: number;
+}
+
+/**
+ * Computes uniform scale and pivot translation so any loaded 3D character mesh
+ * (whether authored in cm or m, with arbitrary origin) stands at realistic human
+ * height with its feet firmly resting on y = 0 and centered horizontally on X/Z.
+ */
+export function computeCharacterGroundingTransform(
+  input: CharacterGroundingInput
+): CharacterGroundingTransform {
+  const targetHeight = Math.max(
+    0.5,
+    Number.isFinite(input.targetHeightMeters) ? input.targetHeightMeters! : 1.68
+  );
+  const rawHeight = input.maxY - input.minY;
+  if (!Number.isFinite(rawHeight) || rawHeight <= 0.0001) {
+    return {
+      scale: 0.01,
+      offsetX: 0,
+      offsetY: 0,
+      offsetZ: 0,
+    };
+  }
+
+  const scale = targetHeight / rawHeight;
+  const centerX = (input.minX + input.maxX) * 0.5;
+  const centerZ = (input.minZ + input.maxZ) * 0.5;
+
+  return {
+    scale,
+    offsetX: -centerX * scale || 0,
+    offsetY: -input.minY * scale || 0,
+    offsetZ: -centerZ * scale || 0,
+  };
+}
+
+export interface VehicleGroundingInput {
+  minX: number;
+  minY: number;
+  minZ: number;
+  maxX: number;
+  maxY: number;
+  maxZ: number;
+  targetLengthMeters?: number;
+}
+
+export interface VehicleGroundingTransform {
+  scale: number;
+  baseYawOffset: number;
+  offsetX: number;
+  offsetY: number;
+  offsetZ: number;
+  scaledLength: number;
+  scaledHeight: number;
+  headlightY: number;
+  headlightZ: number;
+}
+
+/**
+ * Computes uniform scale, axis alignment yaw, and tire-grounding offset so a loaded
+ * 3D motorcycle GLB matches realistic dimensions, sits with both tires firmly on y = 0,
+ * and aligns its lengthwise axis along local +Z.
+ */
+export function computeVehicleGroundingTransform(
+  input: VehicleGroundingInput
+): VehicleGroundingTransform {
+  const targetLength = Math.max(
+    1.0,
+    Number.isFinite(input.targetLengthMeters) ? input.targetLengthMeters! : 2.15
+  );
+  const sizeX = input.maxX - input.minX;
+  const sizeY = input.maxY - input.minY;
+  const sizeZ = input.maxZ - input.minZ;
+  const rawLength = Math.max(sizeX, sizeZ);
+
+  if (!Number.isFinite(rawLength) || rawLength <= 0.0001) {
+    return {
+      scale: 1,
+      baseYawOffset: 0,
+      offsetX: 0,
+      offsetY: 0,
+      offsetZ: 0,
+      scaledLength: targetLength,
+      scaledHeight: 1.15,
+      headlightY: 0.96,
+      headlightZ: targetLength * 0.42,
+    };
+  }
+
+  const scale = targetLength / rawLength;
+  const alignedAlongX = sizeX > sizeZ;
+  const baseYawOffset = alignedAlongX ? Math.PI / 2 : 0;
+  const centerX = (input.minX + input.maxX) * 0.5;
+  const centerZ = (input.minZ + input.maxZ) * 0.5;
+  const scaledHeight = Math.max(0.6, sizeY * scale);
+
+  return {
+    scale,
+    baseYawOffset,
+    offsetX: -centerX * scale || 0,
+    offsetY: -input.minY * scale || 0,
+    offsetZ: -centerZ * scale || 0,
+    scaledLength: rawLength * scale,
+    scaledHeight,
+    headlightY: Math.min(1.12, Math.max(0.76, scaledHeight * 0.78)),
+    headlightZ: rawLength * scale * 0.42,
+  };
+}
+
+
+
