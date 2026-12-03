@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { computeVirtualJoystickVector } from '../game/rules';
 import type { HudSnapshot } from '../game/types';
 
@@ -10,16 +10,15 @@ interface MobileControlsProps {
   onToggleFlashlight: () => void;
   onToggleCrouch: () => void;
   onInteract: () => void;
+  onBikeControls: (steer: number, throttle: number, boost: boolean) => void;
 }
 
 const STICK_RADIUS = 44;
 
 /**
  * Multi-touch mobile controls for Sumathi Valavu:
- * - Full-screen touch-drag pad for smooth 360-degree camera look
- * - Bottom-left analog thumbstick for WASD movement + full-push auto-sprint
- * - Bottom-right >= 48px thumb cluster for Torch, Crouch, Sprint, and Interact/Hide
- * Each control tracks its own pointerId so walking + looking + tapping work simultaneously.
+ * - On-foot mode: Full-screen look pad + bottom-left thumbstick + bottom-right action cluster
+ * - Bike Escape mode: Dedicated left/right swerve buttons + gas/boost and brake paddles
  */
 export const MobileControls: React.FC<MobileControlsProps> = ({
   hud,
@@ -29,6 +28,7 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
   onToggleFlashlight,
   onToggleCrouch,
   onInteract,
+  onBikeControls,
 }) => {
   const stickRef = useRef<HTMLDivElement | null>(null);
   const stickPointerId = useRef<number | null>(null);
@@ -38,6 +38,186 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
   const [knob, setKnob] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
   const [stickActive, setStickActive] = useState(false);
   const [sprintHeld, setSprintHeld] = useState(false);
+
+  // Bike escape touch states
+  const bikeStateRef = useRef({
+    left: false,
+    right: false,
+    gas: false,
+    boost: false,
+    brake: false,
+  });
+  const [bikeUi, setBikeUi] = useState({
+    left: false,
+    right: false,
+    gas: false,
+    boost: false,
+    brake: false,
+  });
+
+  const syncBikeControls = () => {
+    const s = bikeStateRef.current;
+    const steer = (s.right ? 1 : 0) - (s.left ? 1 : 0);
+    const throttle = s.brake ? -1 : s.gas || s.boost ? 1 : 0;
+    onBikeControls(steer, throttle, s.boost && !s.brake);
+    setBikeUi({ ...s });
+  };
+
+  const setBikeFlag = (
+    key: 'left' | 'right' | 'gas' | 'boost' | 'brake',
+    val: boolean
+  ) => {
+    if (bikeStateRef.current[key] === val) return;
+    bikeStateRef.current[key] = val;
+    syncBikeControls();
+  };
+
+  useEffect(() => {
+    return () => {
+      onBikeControls(0, 0, false);
+    };
+  }, [onBikeControls]);
+
+  if (hud.phase === 'riding_bike') {
+    return (
+      <div
+        data-testid="mobile-bike-controls"
+        className="fixed inset-0 z-[15] pointer-events-none select-none"
+        style={{ touchAction: 'none' }}
+      >
+        {/* BOTTOM-LEFT: Left / Right Motorcycle Swerve Buttons */}
+        <div
+          className="absolute left-4 bottom-6 z-20 flex items-center gap-3 pointer-events-auto"
+          style={{ touchAction: 'none' }}
+        >
+          <button
+            type="button"
+            tabIndex={-1}
+            aria-label="ഇടത്തേക്ക് വെട്ടിക്കുക"
+            onPointerDown={(e) => {
+              e.stopPropagation();
+              setBikeFlag('left', true);
+            }}
+            onPointerUp={(e) => {
+              e.stopPropagation();
+              setBikeFlag('left', false);
+            }}
+            onPointerLeave={() => setBikeFlag('left', false)}
+            onPointerCancel={() => setBikeFlag('left', false)}
+            className={`w-20 h-16 flex flex-col items-center justify-center border text-xs font-bold transition-colors cursor-pointer ${
+              bikeUi.left
+                ? 'bg-amber-400/30 border-amber-300 text-amber-100'
+                : 'bg-[#090d14]/78 border-white/20 text-[#e4dfd4]'
+            }`}
+          >
+            <span className="text-lg leading-none">◀</span>
+            <span className="mt-0.5 text-[11px]">ഇടത്</span>
+          </button>
+
+          <button
+            type="button"
+            tabIndex={-1}
+            aria-label="വലത്തേക്ക് വെട്ടിക്കുക"
+            onPointerDown={(e) => {
+              e.stopPropagation();
+              setBikeFlag('right', true);
+            }}
+            onPointerUp={(e) => {
+              e.stopPropagation();
+              setBikeFlag('right', false);
+            }}
+            onPointerLeave={() => setBikeFlag('right', false)}
+            onPointerCancel={() => setBikeFlag('right', false)}
+            className={`w-20 h-16 flex flex-col items-center justify-center border text-xs font-bold transition-colors cursor-pointer ${
+              bikeUi.right
+                ? 'bg-amber-400/30 border-amber-300 text-amber-100'
+                : 'bg-[#090d14]/78 border-white/20 text-[#e4dfd4]'
+            }`}
+          >
+            <span className="text-lg leading-none">▶</span>
+            <span className="mt-0.5 text-[11px]">വലത്</span>
+          </button>
+        </div>
+
+        {/* BOTTOM-RIGHT: Boost, Gas, and Brake Paddles */}
+        <div
+          className="absolute right-4 bottom-6 z-20 flex flex-col items-end gap-2.5 pointer-events-auto"
+          style={{ touchAction: 'none' }}
+        >
+          <button
+            type="button"
+            tabIndex={-1}
+            aria-label="ബൂസ്റ്റ് വേഗം"
+            onPointerDown={(e) => {
+              e.stopPropagation();
+              setBikeFlag('boost', true);
+            }}
+            onPointerUp={(e) => {
+              e.stopPropagation();
+              setBikeFlag('boost', false);
+            }}
+            onPointerLeave={() => setBikeFlag('boost', false)}
+            onPointerCancel={() => setBikeFlag('boost', false)}
+            className={`w-28 h-12 flex items-center justify-center border text-xs font-bold transition-colors cursor-pointer ${
+              bikeUi.boost
+                ? 'bg-amber-400 text-[#0b0d12] border-amber-200'
+                : 'bg-amber-500/22 border-amber-400/55 text-amber-100'
+            }`}
+          >
+            ബൂസ്റ്റ് ⚡
+          </button>
+
+          <div className="flex items-center gap-2.5">
+            <button
+              type="button"
+              tabIndex={-1}
+              aria-label="ബ്രേക്ക്"
+              onPointerDown={(e) => {
+                e.stopPropagation();
+                setBikeFlag('brake', true);
+              }}
+              onPointerUp={(e) => {
+                e.stopPropagation();
+                setBikeFlag('brake', false);
+              }}
+              onPointerLeave={() => setBikeFlag('brake', false)}
+              onPointerCancel={() => setBikeFlag('brake', false)}
+              className={`w-16 h-14 flex items-center justify-center border text-xs font-semibold transition-colors cursor-pointer ${
+                bikeUi.brake
+                  ? 'bg-red-500/35 border-red-400 text-red-100'
+                  : 'bg-[#090d14]/78 border-white/20 text-[#cfd6e0]'
+              }`}
+            >
+              ബ്രേക്ക്
+            </button>
+
+            <button
+              type="button"
+              tabIndex={-1}
+              aria-label="വേഗം കൂട്ടുക"
+              onPointerDown={(e) => {
+                e.stopPropagation();
+                setBikeFlag('gas', true);
+              }}
+              onPointerUp={(e) => {
+                e.stopPropagation();
+                setBikeFlag('gas', false);
+              }}
+              onPointerLeave={() => setBikeFlag('gas', false)}
+              onPointerCancel={() => setBikeFlag('gas', false)}
+              className={`w-20 h-14 flex items-center justify-center border text-xs font-bold transition-colors cursor-pointer ${
+                bikeUi.gas
+                  ? 'bg-sky-400/35 border-sky-300 text-sky-100'
+                  : 'bg-[#090d14]/78 border-sky-400/45 text-sky-100'
+              }`}
+            >
+              വേഗം ▲
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   const updateStickFromPointer = (clientX: number, clientY: number) => {
     const el = stickRef.current;

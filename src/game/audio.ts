@@ -23,7 +23,7 @@ export function computeDynamicAmbientMix(
 ): DynamicAmbientMix {
   const d = Math.max(0, Math.min(1, Number.isFinite(dangerLevel) ? dangerLevel : 0));
   const dawn = Math.max(0, Math.min(1, Number.isFinite(dawnProgress) ? dawnProgress : 0));
-  const fullGameFactor = Math.max(0.75, 1 - dawn * 0.25);
+  const fullGameFactor = Math.max(0.8, 1 - dawn * 0.2);
 
   const whisperNorm = Math.max(0, (d - 0.06) / 0.94);
   const hauntingCurve = Math.pow(d, 1.2);
@@ -31,11 +31,11 @@ export function computeDynamicAmbientMix(
 
   return {
     danger: d,
-    ambientMasterGain: (0.45 + d * 0.45) * fullGameFactor,
-    baseWindGain: (0.6 + d * 0.3) * fullGameFactor,
+    ambientMasterGain: (0.7 + d * 0.3) * fullGameFactor,
+    baseWindGain: (0.8 + d * 0.2) * fullGameFactor,
     baseWindFreq: 210 + d * 240,
     baseWindQ: 1.4 + d * 1.6,
-    hauntingWindGain: (0.1 + hauntingCurve * 0.6) * fullGameFactor,
+    hauntingWindGain: (0.2 + hauntingCurve * 0.6) * fullGameFactor,
     hauntingWindFreq: 420 + d * 360,
     hauntingWindQ: 6.5 + d * 7.5,
     hauntingMoanGain: hauntingCurve * 0.16 * fullGameFactor,
@@ -68,7 +68,7 @@ export function computePanicBreathingParams(
 ): PanicBreathingParams {
   const f = Math.max(0, Math.min(100, Number.isFinite(fear) ? fear : 0));
   const dawn = Math.max(0, Math.min(1, Number.isFinite(dawnProgress) ? dawnProgress : 0));
-  const fullGameFactor = Math.max(0.4, 1 - dawn * 0.6);
+  const fullGameFactor = Math.max(0.45, 1 - dawn * 0.55);
 
   if (f <= 70) {
     return {
@@ -101,10 +101,9 @@ export function computePanicBreathingParams(
 }
 
 export const HORROR_AUDIO_URLS = {
+  ambientWindCrickets: 'https://files.catbox.moe/d979ss.mp3',
   heartbeat: 'https://files.catbox.moe/hne7jf.mp3',
   jumpscare: 'https://files.catbox.moe/ycddbw.mp3',
-  wind: 'https://files.catbox.moe/7rvnhg.mp3',
-  crickets: 'https://files.catbox.moe/3rdhqr.mp3',
   anklet: 'https://files.catbox.moe/rorbb7.mp3',
   cryWhisper: 'https://files.catbox.moe/7lq5d8.mp3',
   gameOverVoice: 'https://files.catbox.moe/xxfdmf.mp3',
@@ -129,8 +128,7 @@ export class SumathiAudioEngine {
   private bikeSubOsc: OscillatorNode | null = null;
   private bikeGain: GainNode | null = null;
 
-  private windAudio: HTMLAudioElement | null = null;
-  private cricketsAudio: HTMLAudioElement | null = null;
+  private ambientAudio: HTMLAudioElement | null = null;
   private ankletAudio: HTMLAudioElement | null = null;
   private heartbeatAudio: HTMLAudioElement | null = null;
   private cryWhisperAudio: HTMLAudioElement | null = null;
@@ -152,7 +150,7 @@ export class SumathiAudioEngine {
     if (this.mp3Initialized || typeof Audio === 'undefined') return;
     this.mp3Initialized = true;
 
-    const createLoop = (url: string, initialVol = 0): HTMLAudioElement => {
+    const createLoop = (url: string, initialVol = 1): HTMLAudioElement => {
       const el = new Audio(url);
       el.loop = true;
       el.preload = 'auto';
@@ -168,13 +166,12 @@ export class SumathiAudioEngine {
       return el;
     };
 
-    this.windAudio = createLoop(HORROR_AUDIO_URLS.wind, 0.9);
-    this.cricketsAudio = createLoop(HORROR_AUDIO_URLS.crickets, 0.9);
+    this.ambientAudio = createLoop(HORROR_AUDIO_URLS.ambientWindCrickets, 1);
     this.ankletAudio = createLoop(HORROR_AUDIO_URLS.anklet, 1);
-    this.heartbeatAudio = createLoop(HORROR_AUDIO_URLS.heartbeat, 0);
-    this.cryWhisperAudio = createOneShot(HORROR_AUDIO_URLS.cryWhisper, 0.85);
-    this.jumpscareAudio = createOneShot(HORROR_AUDIO_URLS.jumpscare, 0.95);
-    this.gameOverVoiceAudio = createOneShot(HORROR_AUDIO_URLS.gameOverVoice, 0.95);
+    this.heartbeatAudio = createLoop(HORROR_AUDIO_URLS.heartbeat, 1);
+    this.cryWhisperAudio = createOneShot(HORROR_AUDIO_URLS.cryWhisper, 0.92);
+    this.jumpscareAudio = createOneShot(HORROR_AUDIO_URLS.jumpscare, 1);
+    this.gameOverVoiceAudio = createOneShot(HORROR_AUDIO_URLS.gameOverVoice, 1);
   }
 
   private safePlay(el: HTMLAudioElement | null, restart = false): void {
@@ -188,7 +185,7 @@ export class SumathiAudioEngine {
     }
     if (el.paused) {
       void el.play().catch(() => {
-        // Handled cleanly when user interacts
+        // Handled cleanly on user interaction
       });
     }
   }
@@ -204,8 +201,7 @@ export class SumathiAudioEngine {
     if (!this.mp3Initialized) return;
 
     if (this.muted || !this.loopsActive) {
-      this.safePause(this.windAudio);
-      this.safePause(this.cricketsAudio);
+      this.safePause(this.ambientAudio);
       this.safePause(this.ankletAudio);
       this.safePause(this.heartbeatAudio);
       return;
@@ -216,24 +212,18 @@ export class SumathiAudioEngine {
       this.currentDawnProgress
     );
 
-    // 1. Wind: kept at 90% (0.9) throughout the game
-    if (this.windAudio) {
-      this.windAudio.volume = 0.9;
-      this.safePlay(this.windAudio);
+    // 1. Combined Wind + Crickets: plays at full loudness throughout the entire game
+    if (this.ambientAudio) {
+      this.ambientAudio.volume = 1;
+      this.safePlay(this.ambientAudio);
     }
 
-    // 2. Crickets: kept at 90% (0.9) throughout the game
-    if (this.cricketsAudio) {
-      this.cricketsAudio.volume = 0.9;
-      this.safePlay(this.cricketsAudio);
-    }
-
-    // 3. Heartbeat: starts ONLY after 10 seconds of gameplay, standalone,
-    // increases in volume as Sumathi / danger / fear gets closer to catching the player
+    // 2. Heartbeat: starts ONLY after 10 seconds of gameplay, standalone,
+    // loud and scales higher as Sumathi / danger / fear gets closer
     if (this.heartbeatAudio) {
       if (this.gameplayElapsed >= 10) {
         const catchProximity = Math.max(mix.danger, this.currentFear / 100);
-        const hbVol = Math.max(0.22, Math.min(1, 0.25 + catchProximity * 0.75));
+        const hbVol = Math.max(0.68, Math.min(1, 0.68 + catchProximity * 0.32));
         this.heartbeatAudio.volume = hbVol;
         this.safePlay(this.heartbeatAudio);
       } else {
@@ -268,11 +258,11 @@ export class SumathiAudioEngine {
       this.ctx = ctx;
 
       const master = ctx.createGain();
-      master.gain.value = this.muted ? 0 : 0.9;
+      master.gain.value = this.muted ? 0 : 1;
       if (typeof ctx.createDynamicsCompressor === 'function') {
         const comp = ctx.createDynamicsCompressor();
-        comp.threshold.value = -14;
-        comp.knee.value = 18;
+        comp.threshold.value = -10;
+        comp.knee.value = 16;
         comp.ratio.value = 4;
         comp.attack.value = 0.01;
         comp.release.value = 0.2;
@@ -371,7 +361,7 @@ export class SumathiAudioEngine {
     this.muted = muted;
     if (this.masterGain && this.ctx) {
       this.masterGain.gain.setTargetAtTime(
-        muted ? 0 : 0.9,
+        muted ? 0 : 1,
         this.ctx.currentTime,
         0.04
       );
@@ -530,7 +520,7 @@ export class SumathiAudioEngine {
 
     const mix = computeDynamicAmbientMix(dangerLevel, dawnProgress);
 
-    // Anklet / Kolusu: play raw downloaded MP3 unaltered (no volume/speed changes)
+    // Anklet / Kolusu: play raw downloaded MP3 unaltered
     if (this.ankletAudio) {
       if (sumathiActive && sumathiDist < 42) {
         this.ankletAudio.volume = 1;
@@ -541,7 +531,7 @@ export class SumathiAudioEngine {
       }
     }
 
-    // Cry / Whisper: trigger 3 seconds BEFORE Sumathi arrives to account for 3-4s leading silence in file
+    // Cry / Whisper: trigger 3 seconds BEFORE Sumathi arrives to offset the 3-4s silent intro
     if (this.cryLeadCooldown > 0) {
       this.cryLeadCooldown -= safeDt;
     }
@@ -594,7 +584,7 @@ export class SumathiAudioEngine {
   private triggerCryWhisperEarly(): void {
     this.setupMp3Players();
     if (!this.muted && this.cryWhisperAudio && this.cryWhisperAudio.paused) {
-      this.cryWhisperAudio.volume = 0.88;
+      this.cryWhisperAudio.volume = 0.92;
       this.safePlay(this.cryWhisperAudio, true);
     }
   }
@@ -753,7 +743,7 @@ export class SumathiAudioEngine {
   public playGameOverVoice(): void {
     this.setupMp3Players();
     if (!this.muted && this.gameOverVoiceAudio) {
-      this.gameOverVoiceAudio.volume = 0.95;
+      this.gameOverVoiceAudio.volume = 1;
       this.safePlay(this.gameOverVoiceAudio, true);
     }
   }
@@ -762,10 +752,10 @@ export class SumathiAudioEngine {
     this.setupMp3Players();
     if (!this.muted) {
       if (this.gameOverVoiceAudio) {
-        this.gameOverVoiceAudio.volume = 0.95;
+        this.gameOverVoiceAudio.volume = 1;
         this.safePlay(this.gameOverVoiceAudio, true);
       } else if (this.jumpscareAudio) {
-        this.jumpscareAudio.volume = 0.95;
+        this.jumpscareAudio.volume = 1;
         this.safePlay(this.jumpscareAudio, true);
       }
     }
@@ -880,6 +870,84 @@ export class SumathiAudioEngine {
     shriek.stop(now + 0.5);
   }
 
+  public playBatScreech(): void {
+    if (!this.ctx || !this.masterGain || this.muted) return;
+    const now = this.ctx.currentTime;
+
+    // Rapid high-pitched echolocation screeches + leathery wing-flap burst
+    const chirps = [0, 0.11, 0.23];
+    chirps.forEach((offset, idx) => {
+      if (!this.ctx || !this.masterGain) return;
+      const osc = this.ctx.createOscillator();
+      const gain = this.ctx.createGain();
+      osc.type = 'sawtooth';
+      const f0 = 3100 + idx * 320;
+      osc.frequency.setValueAtTime(f0, now + offset);
+      osc.frequency.exponentialRampToValueAtTime(1450, now + offset + 0.085);
+      gain.gain.setValueAtTime(0.0001, now + offset);
+      gain.gain.linearRampToValueAtTime(0.11, now + offset + 0.015);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + offset + 0.095);
+      osc.connect(gain);
+      gain.connect(this.masterGain);
+      osc.start(now + offset);
+      osc.stop(now + offset + 0.11);
+    });
+
+    if (this.noiseBuffer) {
+      const flap = this.ctx.createBufferSource();
+      flap.buffer = this.noiseBuffer;
+      const bp = this.ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.value = 520;
+      bp.Q.value = 1.6;
+      const fGain = this.ctx.createGain();
+      fGain.gain.setValueAtTime(0.0001, now);
+      fGain.gain.linearRampToValueAtTime(0.24, now + 0.08);
+      fGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.36);
+      flap.connect(bp);
+      bp.connect(fGain);
+      fGain.connect(this.masterGain);
+      flap.start(now, 0.2, 0.4);
+    }
+  }
+
+  public playBikeCrashFlip(): void {
+    if (!this.ctx || !this.masterGain || this.muted) return;
+    const now = this.ctx.currentTime;
+
+    // Heavy impact thud as motorcycle flips onto wet tar
+    const thud = this.ctx.createOscillator();
+    const thudGain = this.ctx.createGain();
+    thud.type = 'sine';
+    thud.frequency.setValueAtTime(150, now);
+    thud.frequency.exponentialRampToValueAtTime(32, now + 0.45);
+    thudGain.gain.setValueAtTime(0.55, now);
+    thudGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.5);
+    thud.connect(thudGain);
+    thudGain.connect(this.masterGain);
+    thud.start(now);
+    thud.stop(now + 0.55);
+
+    // Metallic skid & asphalt scrape
+    if (this.noiseBuffer) {
+      const scrape = this.ctx.createBufferSource();
+      scrape.buffer = this.noiseBuffer;
+      const bp = this.ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(1350, now);
+      bp.frequency.exponentialRampToValueAtTime(420, now + 0.95);
+      bp.Q.value = 2.4;
+      const sGain = this.ctx.createGain();
+      sGain.gain.setValueAtTime(0.001, now);
+      sGain.gain.linearRampToValueAtTime(0.32, now + 0.06);
+      sGain.gain.exponentialRampToValueAtTime(0.0001, now + 1.0);
+      scrape.connect(bp);
+      bp.connect(sGain);
+      sGain.connect(this.masterGain);
+      scrape.start(now, 0.1, 1.05);
+    }
+  }
+
   public stopBikeEngine(): void {
     try {
       if (this.bikeOsc) {
@@ -906,8 +974,7 @@ export class SumathiAudioEngine {
     this.loopsActive = false;
     this.gameplayElapsed = 0;
     [
-      this.windAudio,
-      this.cricketsAudio,
+      this.ambientAudio,
       this.ankletAudio,
       this.heartbeatAudio,
       this.cryWhisperAudio,
@@ -918,8 +985,7 @@ export class SumathiAudioEngine {
       el.pause();
       el.src = '';
     });
-    this.windAudio = null;
-    this.cricketsAudio = null;
+    this.ambientAudio = null;
     this.ankletAudio = null;
     this.heartbeatAudio = null;
     this.cryWhisperAudio = null;

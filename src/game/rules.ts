@@ -131,9 +131,9 @@ export const ENDING_NARRATIVES: Record<EndingType, EndingNarrative> = {
     type: 'bike',
     badgeMl: 'എൻഡിംഗ് 2 / 3 · ആക്ഷൻ എൻഡിംഗ്',
     titleMl: 'ബൈക്ക് എസ്കേപ്പ്',
-    subtitleMl: 'കൊടുംവളവ് കീറിമുറിച്ച് അതിവേഗ രക്ഷപ്പെടൽ',
+    subtitleMl: 'സുമതിയെയും വവ്വാലുകളെയും വെട്ടിച്ച് അതിവേഗ രക്ഷപ്പെടൽ',
     storyMl:
-      'സ്പാർക്ക് പ്ലഗ്ഗും പെട്രോളും നിറച്ച് ബൈക്ക് ഇരമ്പിയുണർന്നു! ഹെഡ്ലൈറ്റിന്റെ വെളിച്ചത്തിൽ മഴനനഞ്ഞ ടാർ റോഡിലൂടെ പാഞ്ഞുപോകുമ്പോൾ സുമതിയുടെ നിഴൽ കോടമഞ്ഞിൽ നിന്ന് പാഞ്ഞടുത്തു—പക്ഷേ ആക്സിലറേറ്റർ മുറുക്കി നിങ്ങൾ കൊടുംവളവ് കടന്ന് മെയിൻ റോഡിലേക്ക് പറന്നുയർന്നു.',
+      'സ്പാർക്ക് പ്ലഗ്ഗും പെട്രോളും നിറച്ച് ബൈക്ക് ഇരമ്പിയുണർന്നു! കൊടുംവളവിലെ ഇരുട്ടിൽ മൂന്നിടത്ത് ചാടിവീണ സുമതിയെയും തലയ്ക്കുമുകളിലൂടെ പാഞ്ഞുവന്ന വവ്വാലുകളെയും കൃത്യമായി വെട്ടിച്ച്, ആക്സിലറേറ്റർ മുറുക്കി നിങ്ങൾ മെയിൻ റോഡിലെ തട്ടുകടയിലേക്ക് സുരക്ഷിതമായി പാഞ്ഞെത്തി!',
   },
   secret: {
     type: 'secret',
@@ -932,7 +932,7 @@ export function computeVehicleGroundingTransform(
   };
 }
 
-export const BIKE_MAX_STABILITY = 3;
+export const BIKE_MAX_STABILITY = 2;
 export const BIKE_ROAD_MAX_LATERAL = 3.05;
 
 export interface BikeAmbushWave {
@@ -944,15 +944,33 @@ export interface BikeAmbushWave {
 }
 
 /**
- * Five well-paced Sumathi road ambush waves along the 950m foggy escape ride.
- * Each wave leaves a wide, clear dodge lane so players can smoothly swerve past her.
+ * Three iconic Sumathi scare ambush places along the 950m dark foggy escape ride:
+ * 1) Near the 200m Waiting Shed curve
+ * 2) Past the 450m Rubber Estate Workshop bend
+ * 3) Past the 650m Kavu hairpin bend toward the final stretch
  */
 export const BIKE_AMBUSH_WAVES: readonly BikeAmbushWave[] = [
-  { id: 0, meter: 155, baseLateral: -1.45, swayAmp: 0.45, swaySpeed: 1.05 },
-  { id: 1, meter: 325, baseLateral: 1.45, swayAmp: 0.48, swaySpeed: 1.2 },
-  { id: 2, meter: 495, baseLateral: -0.25, swayAmp: 0.62, swaySpeed: 1.25 },
-  { id: 3, meter: 655, baseLateral: 1.38, swayAmp: 0.52, swaySpeed: 1.35 },
-  { id: 4, meter: 825, baseLateral: -1.35, swayAmp: 0.52, swaySpeed: 1.4 },
+  { id: 0, meter: 215, baseLateral: -1.45, swayAmp: 0.45, swaySpeed: 1.1 },
+  { id: 1, meter: 515, baseLateral: 1.45, swayAmp: 0.48, swaySpeed: 1.25 },
+  { id: 2, meter: 765, baseLateral: -0.55, swayAmp: 0.58, swaySpeed: 1.35 },
+];
+
+export interface BikeBatWave {
+  id: number;
+  meter: number;
+  targetLateral: number;
+  entrySide: -1 | 1;
+}
+
+/**
+ * Four swooping night bat ("വവ്വാൽ പക്ഷി") ambushes staggered cleanly between
+ * Sumathi's 3 scare locations. Hitting a swooping bat flips/crashes the bike!
+ */
+export const BIKE_BAT_WAVES: readonly BikeBatWave[] = [
+  { id: 0, meter: 125, targetLateral: 1.25, entrySide: 1 },
+  { id: 1, meter: 370, targetLateral: -1.35, entrySide: -1 },
+  { id: 2, meter: 635, targetLateral: 1.2, entrySide: 1 },
+  { id: 3, meter: 865, targetLateral: -1.2, entrySide: -1 },
 ];
 
 export interface BikePhysicsInput {
@@ -963,7 +981,7 @@ export interface BikePhysicsInput {
   speed: number;
   leanAngle: number;
   steerInput: number; // -1 left .. +1 right
-  throttleInput: number; // -1 brake .. 0 cruise .. +1 throttle
+  throttleInput: number; // -1 brake .. 0 coast .. +1 throttle
   boostActive: boolean;
   roadCurveCross: number;
   stumbleTimer: number;
@@ -980,9 +998,10 @@ export interface BikePhysicsOutput {
 }
 
 /**
- * Pure, smooth road-following motorcycle physics for manual steering & Sumathi dodging.
- * Automatically cruises smoothly even if the player focuses purely on left/right dodging,
- * accelerates with W/Up, boosts with Shift/Space, and brakes cleanly with S/Down.
+ * Pure manual road-following motorcycle physics for steering & dodging Sumathi and bats.
+ * Responds directly to player throttle (W/Up), boost (Shift/Space), brake (S/Down), and
+ * responsive left/right swerving (A/D or ArrowLeft/ArrowRight), with a gentle forward roll
+ * while coasting so players can focus on swerving smoothly.
  */
 export function stepBikeEscapePhysics(
   input: BikePhysicsInput
@@ -993,26 +1012,26 @@ export function stepBikeEscapePhysics(
 
   let targetSpeed: number;
   if (input.stumbleTimer > 0) {
-    targetSpeed = 13.5;
+    targetSpeed = 12.0;
   } else if (throttle < -0.1) {
-    targetSpeed = 11.5;
+    targetSpeed = 7.5;
   } else if (input.boostActive) {
     targetSpeed = 38.5;
   } else if (throttle > 0.1) {
-    targetSpeed = 30.5;
+    targetSpeed = 29.5;
   } else {
-    // Comfortable automatic forward cruise so dodging with A/D or Left/Right feels effortless
-    targetSpeed = 22.0;
+    // Gentle forward idle coast so steering/dodging feels fluid even between throttle presses
+    targetSpeed = 14.5;
   }
 
-  const speedAccel = targetSpeed > input.speed ? 2.4 : 4.2;
+  const speedAccel = targetSpeed > input.speed ? 2.6 : 4.4;
   const speed = input.speed + (targetSpeed - input.speed) * (1 - Math.exp(-speedAccel * dt));
   const meter = input.meter + speed * dt;
 
   // Responsive lateral swerve with smooth damping and safe road clamping
-  const targetLatVel = steer * 6.9;
+  const targetLatVel = steer * 7.4;
   const lateralVel =
-    input.lateralVel + (targetLatVel - input.lateralVel) * (1 - Math.exp(-10.5 * dt));
+    input.lateralVel + (targetLatVel - input.lateralVel) * (1 - Math.exp(-11.0 * dt));
 
   let lateral = input.lateral + lateralVel * dt;
   let clampedLatVel = lateralVel;
@@ -1026,14 +1045,14 @@ export function stepBikeEscapePhysics(
 
   // Smooth motorcycle bank/lean combining manual steering and road bend curvature
   const targetLean = Math.max(
-    -0.42,
-    Math.min(0.42, -steer * 0.32 - input.roadCurveCross * 3.8)
+    -0.44,
+    Math.min(0.44, -steer * 0.34 - input.roadCurveCross * 3.8)
   );
   const leanAngle =
-    input.leanAngle + (targetLean - input.leanAngle) * (1 - Math.exp(-7.5 * dt));
+    input.leanAngle + (targetLean - input.leanAngle) * (1 - Math.exp(-7.8 * dt));
 
   // Nose yaw angle turns cleanly into the player's swerve direction
-  const steerYaw = Math.max(-0.28, Math.min(0.28, -clampedLatVel * 0.038));
+  const steerYaw = Math.max(-0.29, Math.min(0.29, -clampedLatVel * 0.039));
 
   return {
     meter,
@@ -1163,6 +1182,130 @@ export function evaluateBikeAmbushEncounter(
     resolvedWaveId: null,
   };
 }
+
+export interface BikeBatEvalInput {
+  bikeMeter: number;
+  bikeLateral: number;
+  elapsed: number;
+  resolvedIds: readonly number[];
+}
+
+export interface BikeBatEvalOutput {
+  activeWaveId: number | null;
+  batMeter: number;
+  batLateral: number;
+  batHeight: number;
+  distanceAhead: number;
+  dodgeHint: 'left' | 'right' | null;
+  dangerLevel: number;
+  outcome: 'none' | 'dodged' | 'hit';
+  resolvedWaveId: number | null;
+}
+
+/**
+ * Evaluates swooping night bat ("വവ്വാൽ പക്ഷി") ambushes during manual bike escape.
+ * Bats dive cleanly out of the dark forest canopy down to headlight/rider level;
+ * colliding with a swooping bat flips the motorcycle, while swerving around them awards a dodge.
+ */
+export function evaluateBikeBatEncounter(
+  input: BikeBatEvalInput
+): BikeBatEvalOutput {
+  let targetWave: BikeBatWave | null = null;
+
+  for (let i = 0; i < BIKE_BAT_WAVES.length; i++) {
+    const wave = BIKE_BAT_WAVES[i];
+    if (input.resolvedIds.includes(wave.id)) continue;
+    if (wave.meter >= input.bikeMeter - 12) {
+      targetWave = wave;
+      break;
+    }
+  }
+
+  if (!targetWave) {
+    return {
+      activeWaveId: null,
+      batMeter: 0,
+      batLateral: 0,
+      batHeight: 4.5,
+      distanceAhead: 999,
+      dodgeHint: null,
+      dangerLevel: 0.1,
+      outcome: 'none',
+      resolvedWaveId: null,
+    };
+  }
+
+  const distanceAhead = targetWave.meter - input.bikeMeter;
+  const visible = distanceAhead <= 72 && distanceAhead >= -10;
+  const activeWaveId = visible ? targetWave.id : null;
+
+  // Swoop progress 0 (high in canopy at 65m ahead) -> 1 (at bike collision plane)
+  const swoopT = Math.max(0, Math.min(1, 1 - distanceAhead / 65));
+  const easeOut = 1 - Math.pow(1 - swoopT, 2.1);
+
+  const startLateral = targetWave.entrySide * 4.8;
+  const flutter = Math.sin(input.elapsed * 9.5 + targetWave.id * 2.1) * 0.18;
+  const batLateral =
+    startLateral + (targetWave.targetLateral - startLateral) * easeOut + flutter;
+  const batHeight =
+    5.4 - 4.25 * easeOut + Math.sin(input.elapsed * 14 + targetWave.id) * 0.12;
+
+  let dodgeHint: 'left' | 'right' | null = null;
+  if (distanceAhead <= 62 && distanceAhead >= 2.0) {
+    dodgeHint = targetWave.targetLateral >= 0 ? 'left' : 'right';
+  }
+
+  const dangerLevel =
+    distanceAhead <= 58 && distanceAhead >= -5
+      ? Math.max(0.2, Math.min(0.92, 1 - Math.abs(distanceAhead) / 60))
+      : 0.12;
+
+  // Direct bat strike at rider/headlight plane -> flips/crashes the bike!
+  if (
+    Math.abs(distanceAhead) <= 2.15 &&
+    Math.abs(input.bikeLateral - batLateral) <= 1.05
+  ) {
+    return {
+      activeWaveId,
+      batMeter: targetWave.meter,
+      batLateral,
+      batHeight,
+      distanceAhead,
+      dodgeHint: null,
+      dangerLevel: 1.0,
+      outcome: 'hit',
+      resolvedWaveId: targetWave.id,
+    };
+  }
+
+  // Cleanly dodged past the swooping bat
+  if (distanceAhead < -2.2) {
+    return {
+      activeWaveId,
+      batMeter: targetWave.meter,
+      batLateral,
+      batHeight,
+      distanceAhead,
+      dodgeHint: null,
+      dangerLevel: 0.18,
+      outcome: 'dodged',
+      resolvedWaveId: targetWave.id,
+    };
+  }
+
+  return {
+    activeWaveId,
+    batMeter: targetWave.meter,
+    batLateral,
+    batHeight,
+    distanceAhead,
+    dodgeHint,
+    dangerLevel,
+    outcome: 'none',
+    resolvedWaveId: null,
+  };
+}
+
 
 
 

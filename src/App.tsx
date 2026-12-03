@@ -37,6 +37,15 @@ const INITIAL_HUD: HudSnapshot = {
   toastMessage: null,
   activeClue: null,
   bikeSpeedKmh: 0,
+  bikeStability: 2,
+  bikeMaxStability: 2,
+  bikeDodges: 0,
+  bikeTotalAmbushes: 3,
+  bikeBatDodges: 0,
+  bikeTotalBats: 4,
+  bikeThreatKind: null,
+  bikeDodgeHint: null,
+  bikeBoostActive: false,
   muted: false,
   stats: {
     elapsedSeconds: 0,
@@ -82,7 +91,8 @@ export default function App() {
   useEffect(() => {
     if (
       hud.phase === 'playing' ||
-      hud.phase === 'cinematic_bike' ||
+      hud.phase === 'riding_bike' ||
+      hud.phase === 'bike_crash' ||
       hud.phase === 'cinematic_dawn'
     ) {
       engineRef.current?.syncAmbientDangerLevel(hud.dangerLevel);
@@ -147,7 +157,7 @@ export default function App() {
         />
       )}
 
-      {hud.phase === 'playing' &&
+      {(hud.phase === 'playing' || hud.phase === 'riding_bike') &&
         !hud.activeClue &&
         !hud.inventoryOpen &&
         showTouchControls && (
@@ -163,12 +173,16 @@ export default function App() {
           onToggleFlashlight={() => engineRef.current?.toggleFlashlightAction()}
           onToggleCrouch={() => engineRef.current?.toggleCrouchAction()}
           onInteract={() => engineRef.current?.triggerInteractAction()}
+          onBikeControls={(steer, throttle, boost) =>
+            engineRef.current?.setVirtualBikeControls(steer, throttle, boost)
+          }
         />
       )}
 
       {(hud.phase === 'playing' ||
         hud.phase === 'jumpscare' ||
-        hud.phase === 'cinematic_bike' ||
+        hud.phase === 'riding_bike' ||
+        hud.phase === 'bike_crash' ||
         hud.phase === 'cinematic_dawn') && (
         <GameHud
           hud={hud}
@@ -215,6 +229,7 @@ export default function App() {
         <GameOverModal
           stats={hud.stats}
           onRetry={() => engineRef.current?.restartGame()}
+          onRetryBike={() => engineRef.current?.retryBikeEscape()}
           onTitle={() => engineRef.current?.returnToTitle()}
         />
       )}

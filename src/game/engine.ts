@@ -21,6 +21,9 @@ import {
   TOTAL_ROAD_METERS,
 } from './roadCurve';
 import {
+  BIKE_AMBUSH_WAVES,
+  BIKE_BAT_WAVES,
+  BIKE_MAX_STABILITY,
   canLightStoneLamp,
   canRepairBike,
   CLUE_LORE,
@@ -29,6 +32,8 @@ import {
   computeCharacterGroundingTransform,
   computeVehicleGroundingTransform,
   countClues,
+  evaluateBikeAmbushEncounter,
+  evaluateBikeBatEncounter,
   evaluateIllusionTrap,
   evaluateLandmarkJournalTriggers,
   evaluateSumathiBehavior,
@@ -36,6 +41,7 @@ import {
   isStandardEscapeReached,
   ITEM_CATALOG,
   JOURNAL_CATALOG,
+  stepBikeEscapePhysics,
   updateBatteryAndFlicker,
   updateFearMeter,
   updateStamina,
@@ -194,6 +200,9 @@ export class SumathiValavuEngine {
   private virtualStrafe = 0;
   private virtualSprint = false;
   private virtualAutoSprint = false;
+  private virtualBikeSteer = 0;
+  private virtualBikeThrottle = 0;
+  private virtualBikeBoost = false;
   private touchControlsActive = false;
   private isPointerLocked = false;
   private isDraggingLook = false;
@@ -202,6 +211,7 @@ export class SumathiValavuEngine {
 
   // Game state
   private phase: GamePhase = 'title';
+  private phaseBeforePause: 'playing' | 'riding_bike' = 'playing';
   private yaw = 0;
   private pitch = 0;
   private playerPos = new THREE.Vector3();
@@ -255,12 +265,35 @@ export class SumathiValavuEngine {
   private sumathiModelRoots: THREE.Object3D[] = [];
   private previewSumathiMode = false;
   private previewBikeRideMode = false;
+  private previewBikeStartMeter: number | null = null;
 
-  // Realistic 3D GLB Motorcycle state (wheels, lean/tilt, chase camera)
+  // Realistic 3D GLB Motorcycle state (wheels, manual steering, lean/tilt, ambushes, bats, crash)
   private bikeModelRoot: THREE.Object3D | null = null;
   private bikeWheelNodes: { node: THREE.Object3D; axis: 'x' | 'z'; sign: number }[] = [];
   private bikeMixer: THREE.AnimationMixer | null = null;
   private bikeLeanAngle = 0;
+  private bikeLateral = 0;
+  private bikeLateralVel = 0;
+  private bikeSteerYaw = 0;
+  private bikeSpeedKmh = 0;
+  private bikeStability = BIKE_MAX_STABILITY;
+  private bikeStumbleTimer = 0;
+  private bikeInvulnTimer = 0;
+  private bikeDodges = 0;
+  private bikeBatDodges = 0;
+  private bikeResolvedAmbushes: number[] = [];
+  private bikeResolvedBats: number[] = [];
+  private bikeScaredWaves = new Set<number>();
+  private bikeScreechedBats = new Set<number>();
+  private bikeThreatKind: 'sumathi' | 'bat' | null = null;
+  private bikeDodgeHint: 'left' | 'right' | null = null;
+  private bikeBoostActive = false;
+  private bikeCrashTimer = 0;
+  private bikeCrashRollDir = 1;
+  private bikeCrashRoll = 0;
+  private bikeCrashPitch = 0;
+  private bikeCrashSlideSpeed = 0;
+  private bikeCrashYaw = 0;
   private bikeCameraPos = new THREE.Vector3();
   private bikeCameraInitialized = false;
 
@@ -288,6 +321,17 @@ export class SumathiValavuEngine {
         : null;
     this.previewSumathiMode = queryParams?.get('previewSumathi') === '1';
     this.previewBikeRideMode = queryParams?.get('previewBikeRide') === '1';
+    const rawBikeMeter = queryParams?.get('previewBikeMeter');
+    if (rawBikeMeter !== null && rawBikeMeter !== '') {
+      const parsed = Number(rawBikeMeter);
+      if (Number.isFinite(parsed)) {
+        this.previewBikeStartMeter = THREE.MathUtils.clamp(
+          parsed,
+          6,
+          TOTAL_ROAD_METERS - 25
+        );
+      }
+    }
 
     // Renderer setup following Three.js & Software-WebGL guidelines
     this.renderer = new THREE.WebGLRenderer({
@@ -904,13 +948,28 @@ export class SumathiValavuEngine {
     this.audio.init();
     this.audio.resumeLoops();
     this.resetWorldState('playing');
-    this.requestPointerLockSafe();
+    if (this.phase === 'playing') {
+      this.requestPointerLockSafe();
+    }
     this.syncBodyState();
     this.pushHudSnapshot();
   }
 
+  public retryBikeEscape(): void {
+    this.audio.init();
+    this.audio.resumeLoops();
+    const prevPreview = this.previewBikeRideMode;
+    this.previewBikeRideMode = false;
+    this.resetWorldState('playing');
+    this.previewBikeRideMode = prevPreview;
+    if (!this.inventory.includes('spark_plug')) this.inventory.push('spark_plug');
+    if (!this.inventory.includes('petrol_can')) this.inventory.push('petrol_can');
+    this.startManualBikeEscape();
+  }
+
   public returnToTitle(): void {
     this.exitPointerLockSafe();
+    this.audio.stopBikeEngine();
     this.audio.pauseLoops();
     this.resetWorldState('title');
     this.syncBodyState();
@@ -918,11 +977,15 @@ export class SumathiValavuEngine {
   }
 
   public togglePause(): void {
-    if (this.phase === 'playing') {
+    if (this.phase === 'playing' || this.phase === 'riding_bike') {
+      this.phaseBeforePause = this.phase;
       this.phase = 'paused';
       this.keys.clear();
       this.clearVirtualInputs();
       this.exitPointerLockSafe();
+      if (this.phaseBeforePause === 'riding_bike') {
+        this.audio.stopBikeEngine();
+      }
       this.audio.pauseLoops();
       this.syncBodyState();
       this.pushHudSnapshot();
@@ -933,10 +996,14 @@ export class SumathiValavuEngine {
 
   public resumeGame(): void {
     if (this.phase !== 'paused') return;
-    this.phase = 'playing';
+    this.phase = this.phaseBeforePause;
     this.keys.clear();
     this.audio.resumeLoops();
-    this.requestPointerLockSafe();
+    if (this.phase === 'riding_bike') {
+      this.audio.startBikeEngine();
+    } else {
+      this.requestPointerLockSafe();
+    }
     this.syncBodyState();
     this.pushHudSnapshot();
   }
@@ -1071,11 +1138,25 @@ export class SumathiValavuEngine {
     this.handleInteract();
   }
 
+  public setVirtualBikeControls(
+    steer: number,
+    throttle: number,
+    boost: boolean
+  ): void {
+    this.audio.init();
+    this.virtualBikeSteer = THREE.MathUtils.clamp(steer, -1, 1);
+    this.virtualBikeThrottle = THREE.MathUtils.clamp(throttle, -1, 1);
+    this.virtualBikeBoost = boost;
+  }
+
   private clearVirtualInputs(): void {
     this.virtualForward = 0;
     this.virtualStrafe = 0;
     this.virtualSprint = false;
     this.virtualAutoSprint = false;
+    this.virtualBikeSteer = 0;
+    this.virtualBikeThrottle = 0;
+    this.virtualBikeBoost = false;
   }
 
   public setTouchControlsActive(active: boolean): void {
@@ -1171,6 +1252,8 @@ export class SumathiValavuEngine {
     }
 
     // Reset landmarks, parked motorcycle & environment
+    this.phaseBeforePause = 'playing';
+    this.audio.stopBikeEngine();
     this.lampLit = false;
     this.dawnProgress = 0;
     this.world.stoneLampFlameGroup.visible = false;
@@ -1189,7 +1272,36 @@ export class SumathiValavuEngine {
     );
     this.world.bikeLeanGroup.rotation.set(0, 0, 0);
     this.world.bikeGroup.visible = true;
+    this.world.bikeRider.root.visible = false;
+    this.world.bikeRider.torsoPivot.position.set(0, 0.79, -0.2);
+    this.world.bikeRider.torsoPivot.rotation.set(0.36, 0, 0);
+    this.world.bikeRider.headPivot.rotation.set(-0.3, 0, 0);
+    this.world.bikeRider.coatTailCenter.rotation.set(0.45, 0, 0);
+    this.world.bikeRider.coatTailLeft.rotation.set(0.35, -0.45, -0.18);
+    this.world.bikeRider.coatTailRight.rotation.set(0.35, 0.45, 0.18);
+    this.world.bikeRider.tailLightGlow.intensity = 2.8;
+    (this.world.bikeRider.tailLightMesh.material as THREE.MeshBasicMaterial).color.setHex(
+      0xff2218
+    );
+    this.world.batFlockGroup.visible = false;
     this.bikeLeanAngle = 0;
+    this.bikeLateral = 0;
+    this.bikeLateralVel = 0;
+    this.bikeSteerYaw = 0;
+    this.bikeSpeedKmh = 0;
+    this.bikeStability = BIKE_MAX_STABILITY;
+    this.bikeStumbleTimer = 0;
+    this.bikeInvulnTimer = 0;
+    this.bikeDodges = 0;
+    this.bikeBatDodges = 0;
+    this.bikeResolvedAmbushes = [];
+    this.bikeResolvedBats = [];
+    this.bikeScaredWaves.clear();
+    this.bikeScreechedBats.clear();
+    this.bikeThreatKind = null;
+    this.bikeDodgeHint = null;
+    this.bikeBoostActive = false;
+    this.bikeCrashTimer = 0;
     this.bikeCameraInitialized = false;
     this.flashlightMesh.visible = targetPhase === 'playing';
     this.camera.fov = 68;
@@ -1242,7 +1354,7 @@ export class SumathiValavuEngine {
 
     if (targetPhase === 'playing') {
       if (this.previewBikeRideMode) {
-        this.triggerBikeEscapeCinematic();
+        this.startManualBikeEscape();
       } else {
         this.showToast(
           'ബൈക്ക് കേടായി... തട്ടുകടയിലെത്തുക (950m) അല്ലെങ്കിൽ സ്പാർക്ക് പ്ലഗ്ഗും പെട്രോളും തേടുക.',
@@ -1263,21 +1375,40 @@ export class SumathiValavuEngine {
       this.phase === 'victory' || this.phase === 'gameover'
         ? 'gameover'
         : this.phase === 'jumpscare' ||
-            this.phase === 'cinematic_bike' ||
+            this.phase === 'riding_bike' ||
+            this.phase === 'bike_crash' ||
             this.phase === 'cinematic_dawn'
           ? 'playing'
           : this.phase;
     document.body.dataset.state = mapped;
+    document.body.dataset.phase = this.phase;
     document.body.dataset.outcome =
       this.phase === 'victory'
         ? 'victory'
         : this.phase === 'gameover'
           ? 'defeat'
           : '';
+    document.body.dataset.deathReason = this.stats.deathReason ?? '';
     document.body.dataset.distance = String(Math.round(this.playerMeter));
+    document.body.dataset.bikeLateral = this.bikeLateral.toFixed(2);
+    document.body.dataset.bikeDodges = String(this.bikeDodges);
+    document.body.dataset.bikeBatDodges = String(this.bikeBatDodges);
   }
 
   private computeWarningAlert(): string | null {
+    if (this.phase === 'riding_bike') {
+      if (this.bikeThreatKind === 'bat' && this.bikeDodgeHint) {
+        return this.bikeDodgeHint === 'left'
+          ? 'വവ്വാൽ പക്ഷി പാഞ്ഞടുക്കുന്നു! ഇടത്തേക്ക് [A / ←] വെട്ടിക്കൂ!'
+          : 'വവ്വാൽ പക്ഷി പാഞ്ഞടുക്കുന്നു! വലത്തേക്ക് [D / →] വെട്ടിക്കൂ!';
+      }
+      if (this.bikeThreatKind === 'sumathi' && this.bikeDodgeHint) {
+        return this.bikeDodgeHint === 'left'
+          ? 'സുമതി മുന്നിൽ! ഇടത്തേക്ക് [A / ←] വെട്ടിച്ചു പോകൂ!'
+          : 'സുമതി മുന്നിൽ! വലത്തേക്ക് [D / →] വെട്ടിച്ചു പോകൂ!';
+      }
+      return null;
+    }
     if (this.phase !== 'playing') return null;
     if (this.sumathiMode === 'final_chase') {
       return 'സുമതി പിന്നാലെയുണ്ട് — തട്ടുകടയിലെ വെളിച്ചത്തിലേക്ക് ഓടൂ!';
@@ -1305,6 +1436,10 @@ export class SumathiValavuEngine {
   private pushHudSnapshot(): void {
     const lm = getLandmarkForMeter(this.playerMeter);
     document.body.dataset.distance = String(Math.round(this.playerMeter));
+    document.body.dataset.phase = this.phase;
+    document.body.dataset.bikeLateral = this.bikeLateral.toFixed(2);
+    document.body.dataset.bikeDodges = String(this.bikeDodges);
+    document.body.dataset.bikeBatDodges = String(this.bikeBatDodges);
     this.onHudUpdate({
       phase: this.phase,
       distanceMeters: Math.max(0, Math.min(TOTAL_ROAD_METERS, Math.round(this.playerMeter))),
@@ -1329,7 +1464,16 @@ export class SumathiValavuEngine {
       prompt: this.currentPrompt,
       toastMessage: this.toastMessage,
       activeClue: this.activeClue,
-      bikeSpeedKmh: Math.round(this.bikeRideSpeed * 3.4),
+      bikeSpeedKmh: this.bikeSpeedKmh,
+      bikeStability: this.bikeStability,
+      bikeMaxStability: BIKE_MAX_STABILITY,
+      bikeDodges: this.bikeDodges,
+      bikeTotalAmbushes: BIKE_AMBUSH_WAVES.length,
+      bikeBatDodges: this.bikeBatDodges,
+      bikeTotalBats: BIKE_BAT_WAVES.length,
+      bikeThreatKind: this.bikeThreatKind,
+      bikeDodgeHint: this.bikeDodgeHint,
+      bikeBoostActive: this.bikeBoostActive,
       muted: this.audio.isMuted(),
       stats: { ...this.stats },
     });
@@ -1351,7 +1495,11 @@ export class SumathiValavuEngine {
     if (this.phase === 'gameover' || this.phase === 'victory') {
       if (code === 'KeyR' || code === 'Enter') {
         e.preventDefault();
-        this.restartGame();
+        if (this.phase === 'gameover' && this.stats.wasRidingBike) {
+          this.retryBikeEscape();
+        } else {
+          this.restartGame();
+        }
       }
       return;
     }
@@ -1370,10 +1518,34 @@ export class SumathiValavuEngine {
         this.closeInventory();
         return;
       }
-      if (this.phase === 'playing' || this.phase === 'paused') {
+      if (
+        this.phase === 'playing' ||
+        this.phase === 'riding_bike' ||
+        this.phase === 'paused'
+      ) {
         e.preventDefault();
         this.togglePause();
       }
+      return;
+    }
+
+    if (this.phase === 'riding_bike') {
+      if (!e.repeat && code === 'KeyR') {
+        e.preventDefault();
+        this.retryBikeEscape();
+        return;
+      }
+      if (
+        code === 'ArrowLeft' ||
+        code === 'ArrowRight' ||
+        code === 'ArrowUp' ||
+        code === 'ArrowDown' ||
+        code === 'Space'
+      ) {
+        e.preventDefault();
+      }
+      this.audio.init();
+      this.keys.add(code);
       return;
     }
 
@@ -1717,7 +1889,7 @@ export class SumathiValavuEngine {
 
     if (target.kind === 'bike') {
       if (canRepairBike(this.inventory)) {
-        this.triggerBikeEscapeCinematic();
+        this.startManualBikeEscape();
       } else {
         const hasSpark = this.inventory.includes('spark_plug');
         const hasPetrol = this.inventory.includes('petrol_can');
@@ -1746,24 +1918,41 @@ export class SumathiValavuEngine {
   }
 
   private triggerJumpscare(reason: DeathReason): void {
-    if (this.phase !== 'playing') return;
+    if (this.phase !== 'playing' && this.phase !== 'riding_bike') return;
+    const wasRiding = this.phase === 'riding_bike';
     this.phase = 'jumpscare';
     this.pendingDeathReason = reason;
     this.jumpscareTimer = 0.72;
     this.trauma = 1.0;
     this.keys.clear();
+    this.clearVirtualInputs();
     this.activeClue = null;
+    this.bikeThreatKind = null;
+    this.bikeDodgeHint = null;
+    this.world.batFlockGroup.visible = false;
+    this.world.bikeRider.root.visible = false;
+    this.audio.stopBikeEngine();
 
-    // Snap Sumathi firmly on the ground right in front of the player camera, illuminated by flickering torch
+    if (wasRiding) {
+      this.stats.wasRidingBike = true;
+      this.stats.bikeDodges = this.bikeDodges;
+      this.stats.bikeBatDodges = this.bikeBatDodges;
+    }
+
+    // Snap Sumathi firmly on the ground right in front of the active camera, illuminated by flickering light
     this.camera.getWorldDirection(_lookDir);
     _lookDir.y = 0;
+    if (_lookDir.lengthSq() < 0.001) _lookDir.set(0, 0, 1);
     _lookDir.normalize();
-    const jx = this.playerPos.x + _lookDir.x * 1.1;
-    const jz = this.playerPos.z + _lookDir.z * 1.1;
+    const originX = wasRiding ? this.camera.position.x : this.playerPos.x;
+    const originZ = wasRiding ? this.camera.position.z : this.playerPos.z;
+    const jx = originX + _lookDir.x * 1.15;
+    const jz = originZ + _lookDir.z * 1.15;
     const jgy = getGroundHeight(jx, jz);
     this.world.sumathiGroup.visible = true;
     this.world.sumathiGroup.position.set(jx, jgy, jz);
-    this.world.sumathiGroup.lookAt(this.playerPos.x, jgy, this.playerPos.z);
+    this.world.sumathiGroup.lookAt(originX, jgy, originZ);
+    this.flashlight.position.set(originX, jgy + 1.55, originZ);
     this.flashlightTarget.position.set(jx, jgy + 1.48, jz);
 
     this.audio.playJumpscare();
@@ -1779,46 +1968,129 @@ export class SumathiValavuEngine {
       this.stats.maxDistanceMeters,
       Math.round(this.playerMeter)
     );
+    if (ending === 'bike') {
+      this.stats.wasRidingBike = true;
+      this.stats.bikeDodges = this.bikeDodges;
+      this.stats.bikeBatDodges = this.bikeBatDodges;
+    }
     this.keys.clear();
+    this.clearVirtualInputs();
     this.activeClue = null;
+    this.bikeThreatKind = null;
+    this.bikeDodgeHint = null;
+    this.world.batFlockGroup.visible = false;
     this.exitPointerLockSafe();
     this.audio.stopBikeEngine();
     this.syncBodyState();
     this.pushHudSnapshot();
   }
 
-  private triggerBikeEscapeCinematic(): void {
-    this.phase = 'cinematic_bike';
+  private startManualBikeEscape(): void {
+    this.phase = 'riding_bike';
+    this.phaseBeforePause = 'riding_bike';
     this.keys.clear();
+    this.clearVirtualInputs();
+    this.exitPointerLockSafe();
     this.activeClue = null;
+    this.inventoryOpen = false;
+    this.currentPrompt = null;
+    this.activeInteractable = null;
     this.isHiding = false;
     this.isCrouching = false;
     this.world.bikeGroup.visible = true;
+    this.world.bikeRider.root.visible = true;
+    this.world.bikeRider.torsoPivot.position.set(0, 0.79, -0.2);
+    this.world.bikeRider.torsoPivot.rotation.set(0.36, 0, 0);
+    this.world.bikeRider.headPivot.rotation.set(-0.3, 0, 0);
+    this.world.bikeRider.coatTailCenter.rotation.set(0.45, 0, 0);
+    this.world.bikeRider.coatTailLeft.rotation.set(0.35, -0.45, -0.18);
+    this.world.bikeRider.coatTailRight.rotation.set(0.35, 0.45, 0.18);
+    this.world.bikeRider.tailLightGlow.intensity = 2.8;
+    (this.world.bikeRider.tailLightMesh.material as THREE.MeshBasicMaterial).color.setHex(
+      0xff2218
+    );
+    this.world.sumathiGroup.visible = false;
+    this.world.illusionGroup.visible = false;
+    this.world.batFlockGroup.visible = false;
     this.flashlightMesh.visible = false;
     this.flashlightOn = false;
     this.flashlight.intensity = 0;
     this.battery = 100;
-    this.bikeRideMeter = 6;
-    this.bikeRideSpeed = 12;
-    this.bikeLeanAngle = 0;
-    this.bikeCameraInitialized = false;
+    this.fear = 10;
+    this.dangerLevel = 0.14;
 
-    const startPt = roadToWorld(this.bikeRideMeter, 0.2);
+    const startMeter = this.previewBikeStartMeter ?? 6;
+    this.bikeRideMeter = startMeter;
+    this.playerMeter = startMeter;
+    this.bikeRideSpeed = 16;
+    this.bikeSpeedKmh = Math.round(this.bikeRideSpeed * 2.65);
+    this.bikeLateral = 0;
+    this.bikeLateralVel = 0;
+    this.bikeSteerYaw = 0;
+    this.bikeLeanAngle = 0;
+    this.bikeStability = BIKE_MAX_STABILITY;
+    this.bikeStumbleTimer = 0;
+    this.bikeInvulnTimer = 0;
+    this.bikeDodges = 0;
+    this.bikeBatDodges = 0;
+    this.bikeResolvedAmbushes = BIKE_AMBUSH_WAVES.filter(
+      (w) => w.meter < startMeter - 4
+    ).map((w) => w.id);
+    this.bikeResolvedBats = BIKE_BAT_WAVES.filter(
+      (w) => w.meter < startMeter - 4
+    ).map((w) => w.id);
+    this.bikeScaredWaves.clear();
+    this.bikeScreechedBats.clear();
+    this.bikeThreatKind = null;
+    this.bikeDodgeHint = null;
+    this.bikeBoostActive = false;
+    this.bikeCrashTimer = 0;
+    this.bikeCameraInitialized = false;
+    this.stats.wasRidingBike = true;
+    this.stats.bikeDodges = 0;
+    this.stats.bikeBatDodges = 0;
+
+    const startPt = roadToWorld(this.bikeRideMeter, this.bikeLateral);
     const startGy = getGroundHeight(startPt.x, startPt.z);
     const startTan = getRoadTangent(this.bikeRideMeter);
     this.world.bikeGroup.position.set(startPt.x, startGy, startPt.z);
     this.world.bikeGroup.rotation.set(0, Math.atan2(startTan.x, startTan.z), 0);
     this.world.bikeLeanGroup.rotation.set(0, 0, 0);
 
-    // Place Sumathi firmly on the road near the 640m bend for a thrilling pass-by scare under the bike headlight!
-    const sPt = roadToWorld(640, -1.6);
-    const sGy = getGroundHeight(sPt.x, sPt.z);
-    this.sumathiPos.set(sPt.x, sGy, sPt.z);
-    this.world.sumathiGroup.position.copy(this.sumathiPos);
-    this.world.sumathiGroup.visible = true;
-
     this.audio.startBikeEngine();
-    this.showToast('ബൈക്ക് സ്റ്റാർട്ടായി! കൊടുംവളവ് കടന്ന് മെയിൻ റോഡിലേക്ക് പായുന്നു!', 4.5);
+    this.showToast(
+      'ബൈക്ക് തയ്യാറായി! A/D അല്ലെങ്കിൽ ←/→ വെട്ടിക്കുക · W/↑ വേഗം · Shift ബൂസ്റ്റ് — സുമതിയെയും വവ്വാലിനെയും വെട്ടിക്കൂ!',
+      5.2
+    );
+    this.syncBodyState();
+    this.pushHudSnapshot();
+  }
+
+  private triggerBikeFlipCrash(): void {
+    if (this.phase !== 'riding_bike') return;
+    this.phase = 'bike_crash';
+    this.keys.clear();
+    this.clearVirtualInputs();
+    this.bikeThreatKind = 'bat';
+    this.bikeDodgeHint = null;
+    this.bikeBoostActive = false;
+    this.bikeCrashTimer = 1.35;
+    this.bikeCrashRollDir = this.bikeLateral >= 0 ? -1 : 1;
+    this.bikeCrashRoll = this.bikeLeanAngle;
+    this.bikeCrashPitch = 0;
+    this.bikeCrashSlideSpeed = Math.max(15, this.bikeRideSpeed * 0.72);
+    this.bikeCrashYaw = this.world.bikeGroup.rotation.y;
+    this.trauma = 1.0;
+    this.dangerLevel = 1.0;
+    this.fear = 100;
+    this.stats.wasRidingBike = true;
+    this.stats.bikeDodges = this.bikeDodges;
+    this.stats.bikeBatDodges = this.bikeBatDodges;
+
+    this.audio.stopBikeEngine();
+    this.audio.playBikeCrashFlip();
+    this.audio.playBatScreech();
+    this.showToast('വവ്വാൽ പക്ഷി ബൈക്കിൽ വന്നിടിച്ചു! ബൈക്ക് മറിയുന്നു!', 2.4);
     this.syncBodyState();
     this.pushHudSnapshot();
   }
@@ -1924,8 +2196,13 @@ export class SumathiValavuEngine {
       return;
     }
 
-    if (this.phase === 'cinematic_bike') {
-      this.updateBikeCinematic(dt);
+    if (this.phase === 'riding_bike') {
+      this.updateBikeRiding(dt);
+      return;
+    }
+
+    if (this.phase === 'bike_crash') {
+      this.updateBikeCrash(dt);
       return;
     }
 
@@ -2502,31 +2779,94 @@ export class SumathiValavuEngine {
     }
   }
 
-  private updateBikeCinematic(dt: number): void {
-    // High-speed 3D motorcycle ride through dark foggy Sumathi Valavu!
-    this.bikeRideSpeed = THREE.MathUtils.damp(this.bikeRideSpeed, 40, 1.35, dt);
-    this.bikeRideMeter += this.bikeRideSpeed * dt;
-    this.playerMeter = Math.min(TOTAL_ROAD_METERS, this.bikeRideMeter);
+  private updateBikeRiding(dt: number): void {
+    this.stats.elapsedSeconds += dt;
+    if (this.bikeStumbleTimer > 0) {
+      this.bikeStumbleTimer = Math.max(0, this.bikeStumbleTimer - dt);
+    }
+    if (this.bikeInvulnTimer > 0) {
+      this.bikeInvulnTimer = Math.max(0, this.bikeInvulnTimer - dt);
+    }
 
-    const pt = roadToWorld(this.bikeRideMeter, 0.2);
-    const gy = getGroundHeight(pt.x, pt.z);
-    const ahead = roadToWorld(this.bikeRideMeter + 18, 0.2);
-    const tan = getRoadTangent(this.bikeRideMeter);
+    // Read manual keyboard + virtual touch motorcycle controls
+    let steerInput = this.virtualBikeSteer;
+    if (this.keys.has('KeyD') || this.keys.has('ArrowRight')) steerInput += 1;
+    if (this.keys.has('KeyA') || this.keys.has('ArrowLeft')) steerInput -= 1;
+    steerInput = THREE.MathUtils.clamp(steerInput, -1, 1);
+
+    let throttleInput = this.virtualBikeThrottle;
+    if (this.keys.has('KeyW') || this.keys.has('ArrowUp')) throttleInput += 1;
+    if (this.keys.has('KeyS') || this.keys.has('ArrowDown')) throttleInput -= 1;
+    throttleInput = THREE.MathUtils.clamp(throttleInput, -1, 1);
+
+    const boostActive =
+      (this.keys.has('ShiftLeft') ||
+        this.keys.has('ShiftRight') ||
+        this.keys.has('Space') ||
+        this.virtualBikeBoost) &&
+      throttleInput >= -0.1;
+    this.bikeBoostActive = boostActive;
+
+    const tanBefore = getRoadTangent(this.bikeRideMeter);
     const tanAhead = getRoadTangent(this.bikeRideMeter + 14);
+    const roadCurveCross =
+      tanBefore.x * tanAhead.z - tanBefore.z * tanAhead.x;
 
-    // Move realistic GLB motorcycle firmly along road surface matching movement/steering heading
+    const phys = stepBikeEscapePhysics({
+      dt,
+      meter: this.bikeRideMeter,
+      lateral: this.bikeLateral,
+      lateralVel: this.bikeLateralVel,
+      speed: this.bikeRideSpeed,
+      leanAngle: this.bikeLeanAngle,
+      steerInput,
+      throttleInput,
+      boostActive,
+      roadCurveCross,
+      stumbleTimer: this.bikeStumbleTimer,
+    });
+
+    this.bikeRideMeter = phys.meter;
+    this.bikeLateral = phys.lateral;
+    this.bikeLateralVel = phys.lateralVel;
+    this.bikeRideSpeed = phys.speed;
+    this.bikeLeanAngle = phys.leanAngle;
+    this.bikeSteerYaw = phys.steerYaw;
+    this.bikeSpeedKmh = phys.speedKmh;
+
+    this.playerMeter = Math.min(TOTAL_ROAD_METERS, this.bikeRideMeter);
+    this.stats.currentDistanceMeters = Math.round(this.playerMeter);
+    this.stats.maxDistanceMeters = Math.max(
+      this.stats.maxDistanceMeters,
+      Math.round(this.playerMeter)
+    );
+
+    const pt = roadToWorld(this.bikeRideMeter, this.bikeLateral);
+    const gy = getGroundHeight(pt.x, pt.z);
+    const tan = getRoadTangent(this.bikeRideMeter);
+    const ahead = roadToWorld(this.bikeRideMeter + 22, this.bikeLateral * 0.65);
+
+    this.playerPos.set(pt.x, gy, pt.z);
+    this.updateLandmarkJournalTriggers();
+
+    // Position realistic 3D GLB motorcycle firmly on the wet road matching steering direction
     const headingYaw = Math.atan2(tan.x, tan.z);
     this.world.bikeGroup.position.set(pt.x, gy, pt.z);
-    this.world.bikeGroup.rotation.set(0, headingYaw, 0);
+    this.world.bikeGroup.rotation.set(0, headingYaw + this.bikeSteerYaw, 0);
 
-    // Smooth steering lean/tilt into road curves + subtle suspension vibration
-    const curveCross = tan.x * tanAhead.z - tan.z * tanAhead.x;
-    const targetLean = THREE.MathUtils.clamp(-curveCross * 4.5, -0.34, 0.34);
-    this.bikeLeanAngle = THREE.MathUtils.damp(this.bikeLeanAngle, targetLean, 5.5, dt);
-    const roadRipplePitch = Math.sin(this.elapsedTotal * 26) * 0.008;
-    this.world.bikeLeanGroup.rotation.set(roadRipplePitch, 0, this.bikeLeanAngle);
+    // Steering bank/lean + subtle road vibration + graze wobble
+    const stumbleWobble =
+      this.bikeStumbleTimer > 0
+        ? Math.sin(this.elapsedTotal * 34) * 0.24 * (this.bikeStumbleTimer / 0.7)
+        : 0;
+    const roadRipplePitch = Math.sin(this.elapsedTotal * 24) * 0.009;
+    this.world.bikeLeanGroup.rotation.set(
+      roadRipplePitch,
+      0,
+      this.bikeLeanAngle + stumbleWobble
+    );
 
-    // Speed-synchronized wheel rotation on detected GLB wheel meshes (and optional GLB clips)
+    // Speed-synchronized wheel rotation on detected GLB wheel meshes
     const wheelDeltaRad = (this.bikeRideSpeed / 0.34) * dt;
     for (let i = 0; i < this.bikeWheelNodes.length; i++) {
       const w = this.bikeWheelNodes[i];
@@ -2536,56 +2876,287 @@ export class SumathiValavuEngine {
         w.node.rotation.z += wheelDeltaRad * w.sign;
       }
     }
-    this.bikeMixer?.update(dt * Math.max(0.5, this.bikeRideSpeed / 18));
+    this.bikeMixer?.update(dt * Math.max(0.45, this.bikeRideSpeed / 18));
 
-    // Motorcycle's own bright headlight beam & volumetric cone cutting through thick midnight fog
-    this.world.bikeHeadlightSpot.intensity = 78;
-    this.world.bikeHeadlightLight.intensity = 15;
-    (this.world.bikeHeadlightCone.material as THREE.MeshBasicMaterial).opacity = 0.32;
+    // Animate articulated raincoat motorcycle rider (body-English lean, throttle tuck, head look-in, wind-whipped coat)
+    const rider = this.world.bikeRider;
+    rider.root.visible = true;
+    const tRider = this.elapsedTotal;
+    const targetTorsoPitch = boostActive
+      ? 0.5
+      : throttleInput > 0.1
+        ? 0.42
+        : throttleInput < -0.1
+          ? 0.27
+          : 0.35;
+    const roadBob = Math.sin(tRider * 24) * 0.011;
+    rider.torsoPivot.rotation.x = THREE.MathUtils.damp(
+      rider.torsoPivot.rotation.x,
+      targetTorsoPitch + roadBob,
+      7.5,
+      dt
+    );
+    rider.torsoPivot.rotation.z = THREE.MathUtils.damp(
+      rider.torsoPivot.rotation.z,
+      this.bikeLeanAngle * 0.26,
+      8.0,
+      dt
+    );
+    rider.torsoPivot.position.x = THREE.MathUtils.damp(
+      rider.torsoPivot.position.x,
+      -Math.sin(this.bikeLeanAngle) * 0.08,
+      8.0,
+      dt
+    );
+    rider.torsoPivot.position.y = 0.79 + Math.sin(tRider * 24 + 0.6) * 0.008;
+
+    // Head looks smoothly into the turn while staying level down the misty road
+    rider.headPivot.rotation.y = THREE.MathUtils.damp(
+      rider.headPivot.rotation.y,
+      this.bikeSteerYaw * 0.9,
+      8.5,
+      dt
+    );
+    rider.headPivot.rotation.x = THREE.MathUtils.damp(
+      rider.headPivot.rotation.x,
+      -(rider.torsoPivot.rotation.x - 0.06),
+      9.0,
+      dt
+    );
+    rider.headPivot.rotation.z = THREE.MathUtils.damp(
+      rider.headPivot.rotation.z,
+      -this.bikeLeanAngle * 0.35,
+      8.0,
+      dt
+    );
+
+    // Wind-whipped raincoat tail panels billowing dynamically with speed & boost
+    const windRatio =
+      THREE.MathUtils.clamp(this.bikeRideSpeed / 34, 0.28, 1.35) +
+      (boostActive ? 0.28 : 0);
+    const flapFreq = 15 + windRatio * 13;
+    rider.coatTailCenter.rotation.x =
+      0.38 + windRatio * 0.42 + Math.sin(tRider * flapFreq) * 0.15 * windRatio;
+    rider.coatTailCenter.rotation.z =
+      -this.bikeLeanAngle * 0.4 +
+      Math.cos(tRider * flapFreq * 0.72) * 0.07 * windRatio;
+    rider.coatTailLeft.rotation.x =
+      0.32 +
+      windRatio * 0.36 +
+      Math.sin(tRider * flapFreq + 1.3) * 0.14 * windRatio;
+    rider.coatTailLeft.rotation.z =
+      -0.18 - windRatio * 0.12 + Math.sin(tRider * flapFreq * 0.85) * 0.09 * windRatio;
+    rider.coatTailRight.rotation.x =
+      0.32 +
+      windRatio * 0.36 +
+      Math.sin(tRider * flapFreq + 2.6) * 0.14 * windRatio;
+    rider.coatTailRight.rotation.z =
+      0.18 + windRatio * 0.12 + Math.cos(tRider * flapFreq * 0.85) * 0.09 * windRatio;
+
+    // Crimson motorcycle brake/taillight flare
+    const isBraking = throttleInput < -0.1;
+    rider.tailLightGlow.intensity = THREE.MathUtils.damp(
+      rider.tailLightGlow.intensity,
+      isBraking ? 7.2 : boostActive ? 4.2 : 2.9,
+      10,
+      dt
+    );
+    (rider.tailLightMesh.material as THREE.MeshBasicMaterial).color.setHex(
+      isBraking ? 0xff452b : 0xe61e16
+    );
+
+    // Motorcycle bright headlight beam & volumetric fog cone cutting through midnight fog
+    this.world.bikeHeadlightSpot.intensity = 82;
+    this.world.bikeHeadlightLight.intensity = 16;
+    (this.world.bikeHeadlightCone.material as THREE.MeshBasicMaterial).opacity = 0.34;
     this.flashlight.intensity = 0;
 
-    // Smooth third-person chase camera following behind & slightly above the leaning 3D motorcycle
-    const desiredCamX = pt.x - tan.x * 3.15;
-    const desiredCamY = gy + 1.62 + Math.sin(this.elapsedTotal * 28) * 0.012;
-    const desiredCamZ = pt.z - tan.z * 3.15;
+    // Cinematic over-the-shoulder chase camera framing the hooded rider cleanly while keeping the road & hazards unobstructed
+    const camDist = boostActive ? 3.24 : 3.02;
+    const desiredCamX = pt.x - tan.x * camDist;
+    const desiredCamY = gy + 1.84 + Math.sin(this.elapsedTotal * 26) * 0.011;
+    const desiredCamZ = pt.z - tan.z * camDist;
 
     if (!this.bikeCameraInitialized) {
       this.bikeCameraPos.set(desiredCamX, desiredCamY, desiredCamZ);
       this.bikeCameraInitialized = true;
     } else {
-      this.bikeCameraPos.x = THREE.MathUtils.damp(this.bikeCameraPos.x, desiredCamX, 8, dt);
-      this.bikeCameraPos.y = THREE.MathUtils.damp(this.bikeCameraPos.y, desiredCamY, 8, dt);
-      this.bikeCameraPos.z = THREE.MathUtils.damp(this.bikeCameraPos.z, desiredCamZ, 8, dt);
+      this.bikeCameraPos.x = THREE.MathUtils.damp(this.bikeCameraPos.x, desiredCamX, 10, dt);
+      this.bikeCameraPos.y = THREE.MathUtils.damp(this.bikeCameraPos.y, desiredCamY, 10, dt);
+      this.bikeCameraPos.z = THREE.MathUtils.damp(this.bikeCameraPos.z, desiredCamZ, 10, dt);
     }
 
-    this.camera.position.copy(this.bikeCameraPos);
-    this.camera.lookAt(ahead.x, ahead.y + 1.05, ahead.z);
-    this.camera.rotation.z -= this.bikeLeanAngle * 0.32;
+    this.trauma = Math.max(0, this.trauma - dt * 1.8);
+    const shake = this.trauma * this.trauma;
+    const shakeX = (Math.random() - 0.5) * 0.14 * shake;
+    const shakeY = (Math.random() - 0.5) * 0.12 * shake;
 
-    this.camera.fov = THREE.MathUtils.damp(this.camera.fov, 76, 3.5, dt);
-    this.camera.updateProjectionMatrix();
+    this.camera.position.set(
+      this.bikeCameraPos.x + shakeX,
+      this.bikeCameraPos.y + shakeY,
+      this.bikeCameraPos.z
+    );
+    this.camera.lookAt(ahead.x, ahead.y + 1.12, ahead.z);
+    this.camera.rotation.z -= this.bikeLeanAngle * 0.36 + (Math.random() - 0.5) * 0.07 * shake;
 
-    this.audio.updateBikeRev(Math.min(1, this.bikeRideSpeed / 40));
+    const targetFov = boostActive
+      ? 80
+      : THREE.MathUtils.clamp(68 + (this.bikeRideSpeed / 38.5) * 8, 68, 78);
+    if (Math.abs(this.camera.fov - targetFov) > 0.05) {
+      this.camera.fov = THREE.MathUtils.damp(this.camera.fov, targetFov, 4.5, dt);
+      this.camera.updateProjectionMatrix();
+    }
+
+    this.audio.updateBikeRev(Math.min(1, this.bikeRideSpeed / 38.5));
     this.updatePooledStreetlights(this.world.bikeGroup.position);
 
-    // Keep Sumathi facing the approaching motorcycle headlight & animating
-    if (this.world.sumathiGroup.visible) {
-      this.world.sumathiGroup.lookAt(
-        this.world.bikeGroup.position.x,
-        this.sumathiPos.y,
-        this.world.bikeGroup.position.z
-      );
+    // 1) Evaluate 3 Sumathi Scare Ambush Places along the dark foggy road
+    const ambush = evaluateBikeAmbushEncounter({
+      bikeMeter: this.bikeRideMeter,
+      bikeLateral: this.bikeLateral,
+      elapsed: this.elapsedTotal,
+      resolvedIds: this.bikeResolvedAmbushes,
+      invulnTimer: this.bikeInvulnTimer,
+    });
+
+    if (ambush.activeWaveId !== null) {
+      const sPt = roadToWorld(ambush.sumathiMeter, ambush.sumathiLateral);
+      const sGy = getGroundHeight(sPt.x, sPt.z);
+      this.sumathiPos.set(sPt.x, sGy, sPt.z);
+      this.world.sumathiGroup.position.set(sPt.x, sGy, sPt.z);
+      this.world.sumathiGroup.lookAt(pt.x, sGy, pt.z);
+      this.world.sumathiGroup.visible = true;
+      this.sumathiMode = 'chase';
       this.updateSumathiAnimation(dt);
-    }
 
-    // Thrilling pass-by near 640m where Sumathi emerges in the motorcycle headlight
-    if (Math.abs(this.bikeRideMeter - 640) < 35) {
-      this.dangerLevel = 0.85;
-      this.trauma = 0.35;
+      if (
+        ambush.distanceAhead <= 58 &&
+        ambush.distanceAhead > 0 &&
+        !this.bikeScaredWaves.has(ambush.activeWaveId)
+      ) {
+        this.bikeScaredWaves.add(ambush.activeWaveId);
+        this.trauma = Math.max(this.trauma, 0.38);
+        this.fear = Math.min(82, this.fear + 14);
+      }
     } else {
-      this.dangerLevel = 0.15;
+      this.world.sumathiGroup.visible = false;
     }
 
+    if (ambush.outcome === 'dodged' && ambush.resolvedWaveId !== null) {
+      this.bikeResolvedAmbushes.push(ambush.resolvedWaveId);
+      this.bikeDodges++;
+      this.stats.bikeDodges = this.bikeDodges;
+      this.fear = Math.max(8, this.fear - 12);
+      this.audio.playBikeDodgeWhoosh();
+      this.showToast(
+        `സുമതിയെ വെട്ടിച്ചു! (${this.bikeDodges}/${BIKE_AMBUSH_WAVES.length})`,
+        2.3
+      );
+    } else if (ambush.outcome === 'hit' && ambush.resolvedWaveId !== null) {
+      this.bikeResolvedAmbushes.push(ambush.resolvedWaveId);
+      this.bikeStability = Math.max(0, this.bikeStability - 1);
+      this.bikeStumbleTimer = 0.7;
+      this.bikeInvulnTimer = 1.6;
+      this.trauma = 0.95;
+      this.fear = Math.min(96, this.fear + 28);
+      this.audio.playBikeGrazeHit();
+      if (this.bikeStability <= 0) {
+        this.triggerJumpscare('bike_crash');
+        return;
+      }
+      this.showToast('സുമതി ബൈക്കിൽ തട്ടി! ബാലൻസ് പിടിച്ചു വെട്ടിക്കൂ!', 2.6);
+    }
+
+    // 2) Evaluate Swooping Bats ("വവ്വാൽ പക്ഷി") — hitting a bat flips the bike!
+    const bat = evaluateBikeBatEncounter({
+      bikeMeter: this.bikeRideMeter,
+      bikeLateral: this.bikeLateral,
+      elapsed: this.elapsedTotal,
+      resolvedIds: this.bikeResolvedBats,
+    });
+
+    if (bat.activeWaveId !== null) {
+      const bPt = roadToWorld(bat.batMeter, bat.batLateral);
+      const bGy = getGroundHeight(bPt.x, bPt.z);
+      this.world.batFlockGroup.position.set(bPt.x, bGy + bat.batHeight, bPt.z);
+      this.world.batFlockGroup.lookAt(pt.x, gy + 1.1, pt.z);
+      this.world.batFlockGroup.visible = true;
+
+      // Rapid leathery wing flapping animation across the 3-bat flock
+      const t = this.elapsedTotal;
+      for (let i = 0; i < this.world.batWingPivots.length; i++) {
+        const p = this.world.batWingPivots[i];
+        const flap = Math.sin(t * 23 + p.phaseOffset) * 0.78;
+        p.left.rotation.z = flap;
+        p.right.rotation.z = -flap;
+      }
+
+      if (
+        bat.distanceAhead <= 58 &&
+        bat.distanceAhead > 0 &&
+        !this.bikeScreechedBats.has(bat.activeWaveId)
+      ) {
+        this.bikeScreechedBats.add(bat.activeWaveId);
+        this.audio.playBatScreech();
+        this.trauma = Math.max(this.trauma, 0.34);
+      }
+    } else {
+      this.world.batFlockGroup.visible = false;
+    }
+
+    if (bat.outcome === 'dodged' && bat.resolvedWaveId !== null) {
+      this.bikeResolvedBats.push(bat.resolvedWaveId);
+      this.bikeBatDodges++;
+      this.stats.bikeBatDodges = this.bikeBatDodges;
+      this.audio.playBikeDodgeWhoosh();
+      this.showToast(
+        `വവ്വാലിനെ വെട്ടിച്ചു! (${this.bikeBatDodges}/${BIKE_BAT_WAVES.length})`,
+        2.2
+      );
+    } else if (bat.outcome === 'hit' && bat.resolvedWaveId !== null) {
+      this.bikeResolvedBats.push(bat.resolvedWaveId);
+      this.triggerBikeFlipCrash();
+      return;
+    }
+
+    // Prioritize dodge cue & HUD threat kind for whichever hazard is closer ahead
+    if (bat.dodgeHint && ambush.dodgeHint) {
+      if (bat.distanceAhead <= ambush.distanceAhead) {
+        this.bikeThreatKind = 'bat';
+        this.bikeDodgeHint = bat.dodgeHint;
+      } else {
+        this.bikeThreatKind = 'sumathi';
+        this.bikeDodgeHint = ambush.dodgeHint;
+      }
+    } else if (bat.dodgeHint) {
+      this.bikeThreatKind = 'bat';
+      this.bikeDodgeHint = bat.dodgeHint;
+    } else if (ambush.dodgeHint) {
+      this.bikeThreatKind = 'sumathi';
+      this.bikeDodgeHint = ambush.dodgeHint;
+    } else {
+      this.bikeThreatKind = null;
+      this.bikeDodgeHint = null;
+    }
+
+    this.dangerLevel = Math.max(ambush.dangerLevel, bat.dangerLevel);
+    this.fear = THREE.MathUtils.damp(
+      this.fear,
+      12 + this.dangerLevel * 58,
+      1.8,
+      dt
+    );
+    this.updatePostProcessingUniforms();
+
+    this.camera.getWorldDirection(_lookDir);
+    this.audio.updateListener(
+      this.camera.position.x,
+      this.camera.position.y,
+      this.camera.position.z,
+      _lookDir.x,
+      _lookDir.y,
+      _lookDir.z
+    );
     this.audio.updateAmbientAndHorror({
       dt,
       elapsed: this.elapsedTotal,
@@ -2593,19 +3164,151 @@ export class SumathiValavuEngine {
       fear: this.fear,
       sumathiActive: this.world.sumathiGroup.visible,
       sumathiPos: this.sumathiPos,
-      sumathiMoving: false,
-      sumathiDist: this.sumathiPos.distanceTo(this.world.bikeGroup.position),
+      sumathiMoving: this.world.sumathiGroup.visible,
+      sumathiDist: this.world.sumathiGroup.visible
+        ? this.sumathiPos.distanceTo(this.world.bikeGroup.position)
+        : 99,
       dawnProgress: 0,
     });
 
     this.hudSyncTimer += dt;
-    if (this.hudSyncTimer >= 0.1) {
+    if (this.hudSyncTimer >= 0.08) {
       this.hudSyncTimer = 0;
       this.pushHudSnapshot();
     }
 
     if (this.bikeRideMeter >= TOTAL_ROAD_METERS - 8) {
       this.triggerVictory('bike');
+    }
+  }
+
+  private updateBikeCrash(dt: number): void {
+    this.bikeCrashTimer -= dt;
+    this.trauma = Math.max(0.35, this.bikeCrashTimer / 1.35);
+
+    // Bike skids forward & violently flips onto its side on the wet road
+    this.bikeCrashSlideSpeed = THREE.MathUtils.damp(
+      this.bikeCrashSlideSpeed,
+      0,
+      2.6,
+      dt
+    );
+    this.bikeRideMeter = Math.min(
+      TOTAL_ROAD_METERS - 12,
+      this.bikeRideMeter + this.bikeCrashSlideSpeed * dt
+    );
+    this.bikeLateral = THREE.MathUtils.clamp(
+      this.bikeLateral + this.bikeCrashRollDir * this.bikeCrashSlideSpeed * 0.14 * dt,
+      -3.4,
+      3.4
+    );
+
+    const pt = roadToWorld(this.bikeRideMeter, this.bikeLateral);
+    const gy = getGroundHeight(pt.x, pt.z);
+    const tan = getRoadTangent(this.bikeRideMeter);
+
+    // Roll onto side (~98 deg) with spinout yaw & bounce pitch
+    this.bikeCrashRoll = THREE.MathUtils.damp(
+      this.bikeCrashRoll,
+      this.bikeCrashRollDir * 1.72,
+      6.5,
+      dt
+    );
+    this.bikeCrashPitch = THREE.MathUtils.damp(
+      this.bikeCrashPitch,
+      -0.18 + Math.sin(this.elapsedTotal * 18) * 0.06 * this.trauma,
+      5.5,
+      dt
+    );
+    this.bikeCrashYaw += this.bikeCrashRollDir * 2.2 * dt * this.trauma;
+
+    this.world.bikeGroup.position.set(pt.x, gy + 0.12 * this.trauma, pt.z);
+    this.world.bikeGroup.rotation.set(0, this.bikeCrashYaw, 0);
+    this.world.bikeLeanGroup.rotation.set(
+      this.bikeCrashPitch,
+      0,
+      this.bikeCrashRoll
+    );
+
+    // Rider jolts with the bike tumble & coat tails whip wildly during crash
+    const rider = this.world.bikeRider;
+    rider.root.visible = true;
+    rider.torsoPivot.rotation.x = THREE.MathUtils.damp(
+      rider.torsoPivot.rotation.x,
+      0.66,
+      6.5,
+      dt
+    );
+    rider.torsoPivot.rotation.z = THREE.MathUtils.damp(
+      rider.torsoPivot.rotation.z,
+      this.bikeCrashRollDir * 0.42,
+      6.5,
+      dt
+    );
+    rider.headPivot.rotation.y = THREE.MathUtils.damp(
+      rider.headPivot.rotation.y,
+      -this.bikeCrashRollDir * 0.45,
+      6.0,
+      dt
+    );
+    rider.coatTailCenter.rotation.x = 0.88 + Math.sin(this.elapsedTotal * 32) * 0.35;
+    rider.coatTailLeft.rotation.x = 0.78 + Math.cos(this.elapsedTotal * 29) * 0.32;
+    rider.coatTailRight.rotation.x = 0.78 + Math.sin(this.elapsedTotal * 31) * 0.32;
+
+    // Headlight & taillight sputter erratically across the wet tar
+    const flicker = Math.random() > 0.35 ? 1 : 0.15;
+    this.world.bikeHeadlightSpot.intensity = 65 * flicker;
+    this.world.bikeHeadlightLight.intensity = 12 * flicker;
+    (this.world.bikeHeadlightCone.material as THREE.MeshBasicMaterial).opacity =
+      0.24 * flicker;
+    rider.tailLightGlow.intensity = 5.5 * flicker;
+
+    // Scatter bat flock upward into the dark canopy flapping wildly
+    if (this.world.batFlockGroup.visible) {
+      this.world.batFlockGroup.position.y += 4.2 * dt;
+      this.world.batFlockGroup.position.x -= this.bikeCrashRollDir * 2.5 * dt;
+      const t = this.elapsedTotal;
+      for (let i = 0; i < this.world.batWingPivots.length; i++) {
+        const p = this.world.batWingPivots[i];
+        const flap = Math.sin(t * 28 + p.phaseOffset) * 0.85;
+        p.left.rotation.z = flap;
+        p.right.rotation.z = -flap;
+      }
+    }
+
+    // Dramatic low-angle tumbling crash camera watching the flipped motorcycle
+    const desiredCamX = pt.x - tan.x * 3.8 + this.bikeCrashRollDir * 1.1;
+    const desiredCamY = gy + 0.82 + 0.35 * this.trauma;
+    const desiredCamZ = pt.z - tan.z * 3.8;
+    this.bikeCameraPos.x = THREE.MathUtils.damp(this.bikeCameraPos.x, desiredCamX, 5.5, dt);
+    this.bikeCameraPos.y = THREE.MathUtils.damp(this.bikeCameraPos.y, desiredCamY, 5.5, dt);
+    this.bikeCameraPos.z = THREE.MathUtils.damp(this.bikeCameraPos.z, desiredCamZ, 5.5, dt);
+
+    const s = this.trauma * 0.18;
+    this.camera.position.set(
+      this.bikeCameraPos.x + (Math.random() - 0.5) * s,
+      this.bikeCameraPos.y + (Math.random() - 0.5) * s,
+      this.bikeCameraPos.z
+    );
+    this.camera.lookAt(pt.x, gy + 0.45, pt.z);
+    this.camera.rotation.z += this.bikeCrashRoll * 0.28 + (Math.random() - 0.5) * s;
+
+    this.updatePostProcessingUniforms();
+    this.updatePooledStreetlights(this.world.bikeGroup.position);
+
+    if (this.bikeCrashTimer <= 0) {
+      this.phase = 'gameover';
+      this.stats.deathReason = 'bat_crash';
+      this.stats.wasRidingBike = true;
+      this.stats.bikeDodges = this.bikeDodges;
+      this.stats.bikeBatDodges = this.bikeBatDodges;
+      this.stats.currentDistanceMeters = Math.round(this.playerMeter);
+      this.world.batFlockGroup.visible = false;
+      this.exitPointerLockSafe();
+      this.audio.pauseLoops();
+      this.audio.playGameOverVoice();
+      this.syncBodyState();
+      this.pushHudSnapshot();
     }
   }
 
@@ -2679,7 +3382,7 @@ export class SumathiValavuEngine {
     const t = this.elapsedTotal;
 
     // 0m Stalled Bike Headlight intermittent eerie flicker (steady bright beam while riding)
-    if (this.phase !== 'cinematic_bike') {
+    if (this.phase !== 'riding_bike' && this.phase !== 'bike_crash') {
       const bikeFlicker =
         Math.sin(t * 11.4) * Math.sin(t * 3.1) > 0.72
           ? 0.22

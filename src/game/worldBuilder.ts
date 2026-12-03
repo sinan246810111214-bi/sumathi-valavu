@@ -34,12 +34,24 @@ export interface StreetlightPole {
   isBroken: boolean;
 }
 
+export interface BikeRiderRig {
+  root: THREE.Group;
+  torsoPivot: THREE.Group;
+  headPivot: THREE.Group;
+  coatTailCenter: THREE.Mesh;
+  coatTailLeft: THREE.Mesh;
+  coatTailRight: THREE.Mesh;
+  tailLightMesh: THREE.Mesh;
+  tailLightGlow: THREE.PointLight;
+}
+
 export interface BuiltWorld {
   interactables: WorldInteractable[];
   streetlights: StreetlightPole[];
   pooledStreetLights: THREE.PointLight[];
   bikeGroup: THREE.Group;
   bikeLeanGroup: THREE.Group;
+  bikeRider: BikeRiderRig;
   bikeHeadlightLight: THREE.PointLight;
   bikeHeadlightSpot: THREE.SpotLight;
   bikeHeadlightTarget: THREE.Object3D;
@@ -51,6 +63,8 @@ export interface BuiltWorld {
   sumathiGroup: THREE.Group;
   illusionGroup: THREE.Group;
   illusionPos: THREE.Vector3;
+  batFlockGroup: THREE.Group;
+  batWingPivots: { left: THREE.Group; right: THREE.Group; phaseOffset: number }[];
   moonMesh: THREE.Sprite;
   mistPoints: THREE.Points;
   mistPositions: Float32Array;
@@ -736,6 +750,7 @@ function buildBrokenMotorcycle(
   headlightTarget: THREE.Object3D;
   headlightBulb: THREE.Mesh;
   headlightCone: THREE.Mesh;
+  rider: BikeRiderRig;
 } {
   const group = new THREE.Group();
   group.name = 'PlayerMotorcycleGroup';
@@ -792,6 +807,9 @@ function buildBrokenMotorcycle(
   leanGroup.add(headlightSpot, headlightTarget);
   headlightSpot.target = headlightTarget;
 
+  // Sculpted 3D Raincoat Motorcycle Rider (mounted inside leanGroup; visible while riding/crashing)
+  const rider = buildMotorcycleRider(leanGroup, textures, disposables);
+
   group.add(makeContactShadow(textures.contactShadow, 1.35));
   scene.add(group);
 
@@ -811,11 +829,473 @@ function buildBrokenMotorcycle(
   return {
     group,
     leanGroup,
+    rider,
     headlightLight,
     headlightSpot,
     headlightTarget,
     headlightBulb,
     headlightCone,
+  };
+}
+
+/**
+ * Builds a realistic, articulated 3D motorcycle rider wearing a wet monsoon hooded raincoat
+ * (dark forest-olive waterproof nylon with organic cloth micro-grain, draped storm yoke,
+ * flush reflective safety tape across the upper back, sculpted creased storm hood,
+ * TubeGeometry sleeves gripping the handlebars, bent denim legs + leather boots on footpegs,
+ * pleated wind-whipped coat tail flaps, red motorcycle taillight, and cinematic 3/4 rim light).
+ */
+function buildMotorcycleRider(
+  leanGroup: THREE.Group,
+  textures: ProceduralTextureSet,
+  disposables: { geometries: THREE.BufferGeometry[]; materials: THREE.Material[] }
+): BikeRiderRig {
+  const root = new THREE.Group();
+  root.name = 'MotorcycleRaincoatRider';
+  root.visible = false; // Hidden while bike is parked/stalled at 0m
+
+  // Realistic rain-soaked monsoon raincoat (dark forest-slate nylon with subtle wet sheen & cloth grain)
+  const raincoatMat = new THREE.MeshPhysicalMaterial({
+    color: 0x26332e,
+    normalMap: textures.mossConcreteNormal,
+    normalScale: new THREE.Vector2(0.28, 0.28),
+    roughness: 0.56,
+    metalness: 0.03,
+    clearcoat: 0.32,
+    clearcoatRoughness: 0.44,
+    sheen: 0.55,
+    sheenColor: new THREE.Color(0x526b62),
+    sheenRoughness: 0.62,
+    fog: true,
+  });
+
+  // Slightly deeper storm-yoke & draped collar fabric for layered coat folds
+  const raincoatTrimMat = new THREE.MeshPhysicalMaterial({
+    color: 0x1a2420,
+    normalMap: textures.mossConcreteNormal,
+    normalScale: new THREE.Vector2(0.24, 0.24),
+    roughness: 0.62,
+    metalness: 0.04,
+    clearcoat: 0.24,
+    clearcoatRoughness: 0.5,
+    sheen: 0.45,
+    sheenColor: new THREE.Color(0x3f544c),
+    side: THREE.DoubleSide,
+    fog: true,
+  });
+
+  // Matte-wet pleated raincoat tail material (DoubleSide for organic fluttering cloth without flat glare)
+  const coatTailMat = new THREE.MeshPhysicalMaterial({
+    color: 0x202b27,
+    normalMap: textures.mossConcreteNormal,
+    normalScale: new THREE.Vector2(0.3, 0.3),
+    roughness: 0.66,
+    metalness: 0.02,
+    clearcoat: 0.16,
+    clearcoatRoughness: 0.55,
+    sheen: 0.48,
+    sheenColor: new THREE.Color(0x465b53),
+    side: THREE.DoubleSide,
+    fog: true,
+  });
+
+  // Subtle weathered amber-silver reflective safety tape flush across the raincoat back yoke
+  const reflectiveTapeMat = new THREE.MeshStandardMaterial({
+    color: 0xb99d66,
+    emissive: 0x3b2f16,
+    emissiveIntensity: 0.45,
+    roughness: 0.38,
+    metalness: 0.45,
+    fog: true,
+  });
+
+  // Rain-soaked dark denim trousers
+  const trousersMat = new THREE.MeshStandardMaterial({
+    color: 0x13171e,
+    roughness: 0.84,
+    metalness: 0.02,
+    fog: true,
+  });
+
+  // Wet leather riding gloves, boots & crossbody bag strap
+  const leatherMat = new THREE.MeshPhysicalMaterial({
+    color: 0x111214,
+    roughness: 0.54,
+    metalness: 0.08,
+    clearcoat: 0.35,
+    clearcoatRoughness: 0.38,
+    fog: true,
+  });
+
+  // Inner matte helmet visible only from the front opening of the hood
+  const helmetMat = new THREE.MeshPhysicalMaterial({
+    color: 0x101318,
+    roughness: 0.4,
+    metalness: 0.15,
+    clearcoat: 0.45,
+    clearcoatRoughness: 0.3,
+    fog: true,
+  });
+
+  // Tinted visor
+  const visorMat = new THREE.MeshPhysicalMaterial({
+    color: 0x080b0f,
+    roughness: 0.12,
+    metalness: 0.55,
+    clearcoat: 0.9,
+    fog: true,
+  });
+
+  disposables.materials.push(
+    raincoatMat,
+    raincoatTrimMat,
+    coatTailMat,
+    reflectiveTapeMat,
+    trousersMat,
+    leatherMat,
+    helmetMat,
+    visorMat
+  );
+
+  // --- 1. Pelvis / Saddle Seat Anchor (seated cleanly on motorcycle saddle at y ≈ 0.72, z ≈ -0.22) ---
+  const hipGeo = new THREE.SphereGeometry(0.178, 16, 12);
+  hipGeo.scale(1.14, 0.76, 1.02);
+  const hipMesh = new THREE.Mesh(hipGeo, raincoatTrimMat);
+  hipMesh.position.set(0, 0.75, -0.22);
+  root.add(hipMesh);
+  disposables.geometries.push(hipGeo);
+
+  // --- 2. Articulated Bent Legs straddling the bike + rugged leather boots on footpegs ---
+  for (const side of [-1, 1] as const) {
+    const legCurve = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(side * 0.15, 0.74, -0.2), // Hip on seat
+      new THREE.Vector3(side * 0.27, 0.64, 0.11), // Knee hugging fuel tank
+      new THREE.Vector3(side * 0.25, 0.37, 0.05), // Ankle over footpeg
+    ]);
+    const legGeo = new THREE.TubeGeometry(legCurve, 14, 0.076, 10, false);
+    const legMesh = new THREE.Mesh(legGeo, trousersMat);
+    root.add(legMesh);
+
+    const kneeGeo = new THREE.SphereGeometry(0.081, 10, 8);
+    const kneeMesh = new THREE.Mesh(kneeGeo, trousersMat);
+    kneeMesh.position.set(side * 0.27, 0.64, 0.11);
+    root.add(kneeMesh);
+
+    const bootCuffGeo = new THREE.CylinderGeometry(0.066, 0.062, 0.15, 10);
+    const bootCuff = new THREE.Mesh(bootCuffGeo, leatherMat);
+    bootCuff.position.set(side * 0.25, 0.34, 0.05);
+    bootCuff.rotation.x = 0.12;
+    root.add(bootCuff);
+
+    const bootFootGeo = new THREE.CapsuleGeometry(0.05, 0.13, 6, 10);
+    bootFootGeo.rotateX(Math.PI / 2);
+    const bootFoot = new THREE.Mesh(bootFootGeo, leatherMat);
+    bootFoot.position.set(side * 0.25, 0.28, 0.12);
+    root.add(bootFoot);
+
+    disposables.geometries.push(legGeo, kneeGeo, bootCuffGeo, bootFootGeo);
+  }
+
+  // --- 3. Articulated Upper Torso Pivot (leans ergonomically toward handlebars & swerves!) ---
+  const torsoPivot = new THREE.Group();
+  torsoPivot.name = 'RiderTorsoPivot';
+  torsoPivot.position.set(0, 0.79, -0.2);
+  torsoPivot.rotation.x = 0.36; // Natural forward motorcycle riding crouch
+  root.add(torsoPivot);
+
+  // Organic tapered raincoat torso (LatheGeometry with subtle cloth wrinkles baked into vertex profile)
+  const torsoPoints = [
+    new THREE.Vector2(0.01, 0.0),
+    new THREE.Vector2(0.205, 0.02),
+    new THREE.Vector2(0.188, 0.14),
+    new THREE.Vector2(0.208, 0.3),
+    new THREE.Vector2(0.232, 0.45),
+    new THREE.Vector2(0.205, 0.54),
+    new THREE.Vector2(0.125, 0.6),
+    new THREE.Vector2(0.01, 0.61),
+  ];
+  const torsoGeo = new THREE.LatheGeometry(torsoPoints, 20);
+  torsoGeo.scale(1.16, 1.0, 0.82);
+  // Add subtle vertical fabric drape ripples so light breaks organically across the raincoat back
+  const torsoPos = torsoGeo.attributes.position;
+  for (let i = 0; i < torsoPos.count; i++) {
+    const x = torsoPos.getX(i);
+    const y = torsoPos.getY(i);
+    const z = torsoPos.getZ(i);
+    const ang = Math.atan2(x, z);
+    const ripple =
+      (Math.sin(ang * 5 + y * 6) * 0.006 + Math.cos(ang * 3 - y * 4) * 0.005) *
+      THREE.MathUtils.clamp(y / 0.5, 0.2, 1.0);
+    torsoPos.setXYZ(i, x * (1 + ripple), y, z * (1 + ripple));
+  }
+  torsoGeo.computeVertexNormals();
+  const torsoMesh = new THREE.Mesh(torsoGeo, raincoatMat);
+  torsoPivot.add(torsoMesh);
+
+  // Draped monsoon rain-cape / storm vent flap overhanging the upper back & shoulders
+  const capeGeo = new THREE.CylinderGeometry(0.155, 0.258, 0.23, 20, 4, true);
+  capeGeo.scale(1.16, 1.0, 0.84);
+  const capePos = capeGeo.attributes.position;
+  for (let i = 0; i < capePos.count; i++) {
+    const x = capePos.getX(i);
+    const y = capePos.getY(i);
+    const z = capePos.getZ(i);
+    const ang = Math.atan2(x, z);
+    const bottomWeight = THREE.MathUtils.clamp((0.115 - y) / 0.23, 0, 1);
+    const wave = Math.sin(ang * 6) * 0.009 * bottomWeight;
+    capePos.setXYZ(i, x + Math.sin(ang) * wave, y, z + Math.cos(ang) * wave);
+  }
+  capeGeo.computeVertexNormals();
+  const capeMesh = new THREE.Mesh(capeGeo, raincoatTrimMat);
+  capeMesh.position.set(0, 0.44, -0.005);
+  torsoPivot.add(capeMesh);
+
+  // Flush curved reflective safety tape hugging ONLY the back (-Z) of the storm yoke (zero protrusion!)
+  // CylinderGeometry theta=0 is +Z, theta=PI is -Z (back); arc centered on PI spans PI - 0.62 to PI + 0.62
+  const backTapeGeo = new THREE.CylinderGeometry(
+    0.244,
+    0.249,
+    0.022,
+    16,
+    1,
+    true,
+    Math.PI - 0.64,
+    1.28
+  );
+  backTapeGeo.scale(1.16, 1.0, 0.85);
+  const backTapeMesh = new THREE.Mesh(backTapeGeo, reflectiveTapeMat);
+  backTapeMesh.position.set(0, 0.355, -0.008);
+  torsoPivot.add(backTapeMesh);
+
+  // Waist cinch belt seam
+  const waistGeo = new THREE.TorusGeometry(0.19, 0.014, 8, 22);
+  waistGeo.scale(1.16, 0.83, 1.0);
+  const waistMesh = new THREE.Mesh(waistGeo, raincoatTrimMat);
+  waistMesh.rotation.x = Math.PI / 2;
+  waistMesh.position.set(0, 0.14, 0);
+  torsoPivot.add(waistMesh);
+
+  // Subtle matte dark leather crossbody satchel strap running across the raincoat back
+  const strapCurve = new THREE.CatmullRomCurve3([
+    new THREE.Vector3(-0.18, 0.56, 0.02),
+    new THREE.Vector3(-0.12, 0.42, -0.2),
+    new THREE.Vector3(0.05, 0.25, -0.185),
+    new THREE.Vector3(0.19, 0.11, -0.04),
+  ]);
+  const strapGeo = new THREE.TubeGeometry(strapCurve, 14, 0.017, 6, false);
+  const strapMesh = new THREE.Mesh(strapGeo, leatherMat);
+  torsoPivot.add(strapMesh);
+
+  disposables.geometries.push(
+    torsoGeo,
+    capeGeo,
+    backTapeGeo,
+    waistGeo,
+    strapGeo
+  );
+
+  // --- 4. Articulated Arms in Raincoat Sleeves reaching smoothly to the handlebar grips ---
+  for (const side of [-1, 1] as const) {
+    // Softly blended shoulder seam (inset smoothly into cape so it never looks bulky/robotic)
+    const shoulderGeo = new THREE.SphereGeometry(0.082, 12, 10);
+    shoulderGeo.scale(1.0, 0.92, 1.05);
+    const shoulderMesh = new THREE.Mesh(shoulderGeo, raincoatMat);
+    shoulderMesh.position.set(side * 0.225, 0.47, 0.01);
+    torsoPivot.add(shoulderMesh);
+
+    const armCurve = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(side * 0.225, 0.47, 0.01), // Shoulder
+      new THREE.Vector3(side * 0.305, 0.27, 0.24), // Natural slightly bent elbow
+      new THREE.Vector3(side * 0.33, 0.34, 0.56), // Wrist at handlebar grip
+    ]);
+    const sleeveGeo = new THREE.TubeGeometry(armCurve, 14, 0.06, 10, false);
+    const sleeveMesh = new THREE.Mesh(sleeveGeo, raincoatMat);
+    torsoPivot.add(sleeveMesh);
+
+    // Raincoat sleeve cuff
+    const cuffGeo = new THREE.CylinderGeometry(0.054, 0.058, 0.055, 10);
+    const cuffMesh = new THREE.Mesh(cuffGeo, raincoatTrimMat);
+    cuffMesh.position.set(side * 0.33, 0.34, 0.56);
+    cuffMesh.rotation.x = Math.PI / 2 - 0.25;
+    torsoPivot.add(cuffMesh);
+
+    // Gloved hand gripping the handlebar
+    const gloveGeo = new THREE.SphereGeometry(0.05, 10, 8);
+    gloveGeo.scale(1.12, 0.9, 1.15);
+    const gloveMesh = new THREE.Mesh(gloveGeo, leatherMat);
+    gloveMesh.position.set(side * 0.335, 0.35, 0.61);
+    torsoPivot.add(gloveMesh);
+
+    disposables.geometries.push(shoulderGeo, sleeveGeo, cuffGeo, gloveGeo);
+  }
+
+  // --- 5. Head Pivot with Sculpted Wet Monsoon Raincoat Hood draped over dark Helmet ---
+  const headPivot = new THREE.Group();
+  headPivot.name = 'RiderHeadPivot';
+  headPivot.position.set(0, 0.58, 0.015);
+  headPivot.rotation.x = -0.3;
+  torsoPivot.add(headPivot);
+
+  // High storm raincoat collar hugging the neck
+  const collarGeo = new THREE.CylinderGeometry(0.118, 0.155, 0.12, 16, 1, true);
+  const collarMesh = new THREE.Mesh(collarGeo, raincoatTrimMat);
+  collarMesh.position.set(0, 0.03, -0.01);
+  headPivot.add(collarMesh);
+
+  // Matte inner helmet shell tucked inside the raincoat hood
+  const helmetGeo = new THREE.SphereGeometry(0.122, 16, 12);
+  helmetGeo.scale(0.92, 1.0, 1.06);
+  const helmetMesh = new THREE.Mesh(helmetGeo, helmetMat);
+  helmetMesh.position.set(0, 0.14, 0.02);
+  headPivot.add(helmetMesh);
+
+  // Tinted helmet visor on front (+Z)
+  const visorGeo = new THREE.SphereGeometry(
+    0.124,
+    14,
+    10,
+    -Math.PI * 0.3,
+    Math.PI * 0.6,
+    Math.PI * 0.28,
+    Math.PI * 0.34
+  );
+  visorGeo.scale(0.93, 1.0, 1.08);
+  const visorMesh = new THREE.Mesh(visorGeo, visorMat);
+  visorMesh.position.set(0, 0.14, 0.024);
+  headPivot.add(visorMesh);
+
+  // Organic draped raincoat storm hood (pulled fully over the helmet with a natural back crown crease & folds!)
+  const hoodGeo = new THREE.SphereGeometry(0.154, 22, 16);
+  const hoodPos = hoodGeo.attributes.position;
+  for (let i = 0; i < hoodPos.count; i++) {
+    let x = hoodPos.getX(i);
+    let y = hoodPos.getY(i);
+    let z = hoodPos.getZ(i);
+
+    // Taper top slightly & elongate back into a classic pointed monsoon raincoat hood crown
+    if (z < 0) {
+      const backFactor = THREE.MathUtils.clamp(-z / 0.154, 0, 1);
+      // Slight fabric peak at upper-back crown + vertical center seam crease
+      const crownPinch = Math.exp(-((x * x) / 0.0045)) * backFactor;
+      z -= crownPinch * 0.032 * THREE.MathUtils.clamp((y + 0.05) / 0.18, 0, 1);
+      // Natural diagonal hood drape folds along the lower back sides
+      const drapeFold = Math.sin(x * 38 + y * 14) * 0.005 * backFactor;
+      z += drapeFold;
+      x *= 1.0 - backFactor * 0.08 * THREE.MathUtils.clamp(y / 0.15, 0, 1);
+    }
+    // Slight forward rain-visor brim overhanging +Z brow
+    if (z > 0.04 && y > 0.03) {
+      z += 0.022;
+    }
+    // Flatten slightly at the very bottom neck seam so it merges cleanly into collar folds
+    if (y < -0.06) {
+      x *= 1.06;
+      z *= 1.08;
+    }
+    hoodPos.setXYZ(i, x * 0.98, y * 1.08, z * 1.12);
+  }
+  hoodGeo.computeVertexNormals();
+  const hoodMesh = new THREE.Mesh(hoodGeo, raincoatMat);
+  hoodMesh.position.set(0, 0.152, -0.014);
+  headPivot.add(hoodMesh);
+
+  // Soft pleated fabric hood-neck drape flowing onto the storm cape behind the head
+  const hoodFoldGeo = new THREE.CylinderGeometry(0.125, 0.185, 0.16, 16, 3, true);
+  hoodFoldGeo.scale(1.06, 1.0, 0.72);
+  const hfPos = hoodFoldGeo.attributes.position;
+  for (let i = 0; i < hfPos.count; i++) {
+    const x = hfPos.getX(i);
+    const y = hfPos.getY(i);
+    const z = hfPos.getZ(i);
+    const pleat = Math.sin(x * 32) * 0.008;
+    hfPos.setXYZ(i, x, y, z + pleat);
+  }
+  hoodFoldGeo.computeVertexNormals();
+  const hoodFold = new THREE.Mesh(hoodFoldGeo, raincoatTrimMat);
+  hoodFold.position.set(0, 0.025, -0.072);
+  hoodFold.rotation.x = 0.36;
+  headPivot.add(hoodFold);
+
+  disposables.geometries.push(
+    collarGeo,
+    helmetGeo,
+    visorGeo,
+    hoodGeo,
+    hoodFoldGeo
+  );
+
+  // --- 6. Animated Pleated Wind-Whipped Raincoat Tail Panels (curved cloth draping behind saddle) ---
+  const createPleatedTailPanel = (
+    widthTop: number,
+    widthBot: number,
+    len: number,
+    curveWrap: number
+  ) => {
+    const geo = new THREE.PlaneGeometry(1, len, 8, 5);
+    const pos = geo.attributes.position;
+    for (let i = 0; i < pos.count; i++) {
+      const u = pos.getX(i); // -0.5 .. +0.5
+      const yRaw = pos.getY(i); // -len/2 .. +len/2
+      const t = 0.5 - yRaw / len; // 0 at top waist, 1 at bottom hem
+      const w = THREE.MathUtils.lerp(widthTop, widthBot, t);
+      const x = u * w;
+      // Wrap smoothly around hips + add realistic vertical cloth pleats that grow toward hem
+      const wrapZ = Math.abs(u) * Math.abs(u) * curveWrap;
+      const pleatZ = Math.sin(u * Math.PI * 3.5) * 0.015 * t;
+      // Shift pivot to top edge (y = 0 at waist, hanging down to -len)
+      pos.setXYZ(i, x, -t * len, wrapZ + pleatZ);
+    }
+    geo.computeVertexNormals();
+    disposables.geometries.push(geo);
+    return new THREE.Mesh(geo, coatTailMat);
+  };
+
+  const coatTailCenter = createPleatedTailPanel(0.27, 0.32, 0.32, 0.08);
+  coatTailCenter.position.set(0, 0.09, -0.175);
+  coatTailCenter.rotation.x = 0.45;
+  torsoPivot.add(coatTailCenter);
+
+  const coatTailLeft = createPleatedTailPanel(0.14, 0.17, 0.29, 0.05);
+  coatTailLeft.position.set(-0.165, 0.09, -0.105);
+  coatTailLeft.rotation.set(0.35, -0.45, -0.18);
+  torsoPivot.add(coatTailLeft);
+
+  const coatTailRight = createPleatedTailPanel(0.14, 0.17, 0.29, 0.05);
+  coatTailRight.position.set(0.165, 0.09, -0.105);
+  coatTailRight.rotation.set(0.35, 0.45, 0.18);
+  torsoPivot.add(coatTailRight);
+
+  // --- 7. Cinematic Red Motorcycle Taillight + 3/4 Moonlight Rim Light ---
+  const tailGeo = new THREE.BoxGeometry(0.13, 0.042, 0.032);
+  const tailMat = new THREE.MeshBasicMaterial({ color: 0xff2218 });
+  const tailLightMesh = new THREE.Mesh(tailGeo, tailMat);
+  tailLightMesh.position.set(0, 0.62, -0.92);
+  root.add(tailLightMesh);
+  disposables.geometries.push(tailGeo);
+  disposables.materials.push(tailMat);
+
+  // Crimson tail-glow illuminating the rear wet tire & lower raincoat hem
+  const tailLightGlow = new THREE.PointLight(0xff2a1e, 2.8, 3.2, 1.8);
+  tailLightGlow.position.set(0, 0.72, -1.12);
+  root.add(tailLightGlow);
+
+  // Soft off-center 3/4 moonlit rim light sculpting the wet hood crease & shoulder folds
+  // (tightly scoped distance 2.2m so it NEVER lights up Sumathi or ruins the dark midnight fog!)
+  const riderRimLight = new THREE.PointLight(0x88b0dc, 1.45, 2.2, 2.0);
+  riderRimLight.position.set(0.38, 1.78, -0.95);
+  root.add(riderRimLight);
+
+  leanGroup.add(root);
+
+  return {
+    root,
+    torsoPivot,
+    headPivot,
+    coatTailCenter,
+    coatTailLeft,
+    coatTailRight,
+    tailLightMesh,
+    tailLightGlow,
   };
 }
 
@@ -1860,6 +2340,113 @@ function buildRainStreaks(
   return { lines, positions, velocities };
 }
 
+function buildSwoopingBatFlock(
+  scene: THREE.Scene,
+  disposables: { geometries: THREE.BufferGeometry[]; materials: THREE.Material[] }
+): {
+  group: THREE.Group;
+  wingPivots: { left: THREE.Group; right: THREE.Group; phaseOffset: number }[];
+} {
+  const flockGroup = new THREE.Group();
+  flockGroup.visible = false;
+
+  const bodyMat = new THREE.MeshStandardMaterial({
+    color: 0x1a1518,
+    roughness: 0.72,
+    metalness: 0.08,
+  });
+  const wingMat = new THREE.MeshStandardMaterial({
+    color: 0x261d21,
+    roughness: 0.62,
+    metalness: 0.06,
+    side: THREE.DoubleSide,
+  });
+  const eyeMat = new THREE.MeshBasicMaterial({
+    color: 0xff5a2a,
+  });
+
+  // Sculpted angular bat wing silhouette (right side extending along +X)
+  const wingShape = new THREE.Shape();
+  wingShape.moveTo(0, 0.05);
+  wingShape.lineTo(0.42, 0.24);
+  wingShape.lineTo(0.95, 0.14);
+  wingShape.lineTo(0.76, -0.05);
+  wingShape.quadraticCurveTo(0.62, -0.02, 0.54, -0.14);
+  wingShape.quadraticCurveTo(0.36, -0.06, 0.24, -0.16);
+  wingShape.quadraticCurveTo(0.11, -0.08, 0, -0.1);
+  wingShape.closePath();
+
+  const wingGeo = new THREE.ShapeGeometry(wingShape);
+  const bodyGeo = new THREE.SphereGeometry(0.16, 10, 8);
+  bodyGeo.scale(0.85, 0.75, 1.55);
+  const earGeo = new THREE.ConeGeometry(0.045, 0.13, 5);
+  const eyeGeo = new THREE.SphereGeometry(0.022, 6, 6);
+
+  disposables.geometries.push(wingGeo, bodyGeo, earGeo, eyeGeo);
+  disposables.materials.push(bodyMat, wingMat, eyeMat);
+
+  const wingPivots: { left: THREE.Group; right: THREE.Group; phaseOffset: number }[] = [];
+
+  // Lead giant Kerala fruit bat (വവ്വാൽ) + two eerie flanking bats for unmistakable silhouette
+  const specs = [
+    { scale: 1.38, x: 0, y: 0, z: 0, phase: 0 },
+    { scale: 0.85, x: -0.92, y: 0.42, z: -0.55, phase: 1.6 },
+    { scale: 0.82, x: 0.88, y: 0.36, z: -0.65, phase: 3.1 },
+  ];
+
+  for (const s of specs) {
+    const bat = new THREE.Group();
+    bat.position.set(s.x, s.y, s.z);
+    bat.scale.setScalar(s.scale);
+
+    const body = new THREE.Mesh(bodyGeo, bodyMat);
+    bat.add(body);
+
+    // Pointed bat ears
+    const earL = new THREE.Mesh(earGeo, bodyMat);
+    earL.position.set(-0.07, 0.13, 0.14);
+    earL.rotation.z = 0.22;
+    bat.add(earL);
+
+    const earR = new THREE.Mesh(earGeo, bodyMat);
+    earR.position.set(0.07, 0.13, 0.14);
+    earR.rotation.z = -0.22;
+    bat.add(earR);
+
+    // Subtle glinting nocturnal eyes that flash in the bike headlight
+    const eyeL = new THREE.Mesh(eyeGeo, eyeMat);
+    eyeL.position.set(-0.055, 0.03, 0.22);
+    bat.add(eyeL);
+
+    const eyeR = new THREE.Mesh(eyeGeo, eyeMat);
+    eyeR.position.set(0.055, 0.03, 0.22);
+    bat.add(eyeR);
+
+    // Right hinged wing
+    const rightPivot = new THREE.Group();
+    rightPivot.position.set(0.08, 0.02, 0.02);
+    const rightWing = new THREE.Mesh(wingGeo, wingMat);
+    rightWing.rotation.x = -Math.PI / 2 + 0.18;
+    rightPivot.add(rightWing);
+    bat.add(rightPivot);
+
+    // Left hinged wing (mirrored along X)
+    const leftPivot = new THREE.Group();
+    leftPivot.position.set(-0.08, 0.02, 0.02);
+    const leftWing = new THREE.Mesh(wingGeo, wingMat);
+    leftWing.scale.x = -1;
+    leftWing.rotation.x = -Math.PI / 2 + 0.18;
+    leftPivot.add(leftWing);
+    bat.add(leftPivot);
+
+    flockGroup.add(bat);
+    wingPivots.push({ left: leftPivot, right: rightPivot, phaseOffset: s.phase });
+  }
+
+  scene.add(flockGroup);
+  return { group: flockGroup, wingPivots };
+}
+
 export function buildSumathiWorld(
   scene: THREE.Scene,
   textures: ProceduralTextureSet
@@ -1880,6 +2467,7 @@ export function buildSumathiWorld(
   const lights = buildStreetlights(scene, textures, disposables);
   const sumathi = buildSumathiEntity(scene);
   const illusion = buildIllusionTrap(scene);
+  const bats = buildSwoopingBatFlock(scene, disposables);
   const moonMesh = buildNightMoon(scene, textures, disposables);
   const mist = buildMistParticles(scene, textures, disposables);
   const rain = buildRainStreaks(scene, disposables);
@@ -1925,6 +2513,7 @@ export function buildSumathiWorld(
     pooledStreetLights: lights.pooledLights,
     bikeGroup: bike.group,
     bikeLeanGroup: bike.leanGroup,
+    bikeRider: bike.rider,
     bikeHeadlightLight: bike.headlightLight,
     bikeHeadlightSpot: bike.headlightSpot,
     bikeHeadlightTarget: bike.headlightTarget,
@@ -1936,6 +2525,8 @@ export function buildSumathiWorld(
     sumathiGroup: sumathi.group,
     illusionGroup: illusion.group,
     illusionPos: illusion.pos,
+    batFlockGroup: bats.group,
+    batWingPivots: bats.wingPivots,
     moonMesh,
     mistPoints: mist.points,
     mistPositions: mist.positions,

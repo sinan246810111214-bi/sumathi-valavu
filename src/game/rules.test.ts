@@ -10,6 +10,7 @@ import {
 } from './roadCurve';
 import {
   BIKE_AMBUSH_WAVES,
+  BIKE_BAT_WAVES,
   BIKE_ROAD_MAX_LATERAL,
   canLightStoneLamp,
   canRepairBike,
@@ -20,6 +21,7 @@ import {
   computeVirtualJoystickVector,
   countClues,
   evaluateBikeAmbushEncounter,
+  evaluateBikeBatEncounter,
   evaluateIllusionTrap,
   evaluateLandmarkJournalTriggers,
   evaluateSumathiBehavior,
@@ -642,8 +644,9 @@ test('interactive bike escape physics steers smoothly across road width, clamps 
   assert.equal(leftLat, -BIKE_ROAD_MAX_LATERAL);
 });
 
-test('bike ambush evaluator provides clear dodge direction, registers clean dodges, and detects head-on hits', () => {
-  const firstWave = BIKE_AMBUSH_WAVES[0]; // meter 155, baseLateral -1.45 (left side)
+test('bike ambush evaluator stages Sumathi in exactly 3 scare places with dodge hints, clean dodges, and hits', () => {
+  assert.equal(BIKE_AMBUSH_WAVES.length, 3, 'Sumathi must appear in exactly 3 scare locations during bike escape');
+  const firstWave = BIKE_AMBUSH_WAVES[0]; // meter 215, baseLateral -1.45 (left side)
 
   // Approaching wave 0 (on left side of road) should guide player to dodge RIGHT
   const approaching = evaluateBikeAmbushEncounter({
@@ -691,6 +694,52 @@ test('bike ambush evaluator provides clear dodge direction, registers clean dodg
   assert.equal(nextWave.activeWaveId, BIKE_AMBUSH_WAVES[1].id);
   assert.equal(nextWave.dodgeHint, 'left'); // Wave 1 is on right side -> dodge left
 });
+
+test('swooping bat (wawwal) evaluator descends from canopy, triggers flip hit on collision, and awards dodge when swerved', () => {
+  assert.ok(BIKE_BAT_WAVES.length >= 3, 'Multiple swooping bat encounters must be placed along the escape road');
+  const firstBat = BIKE_BAT_WAVES[0]; // meter 125, targetLateral 1.25 (right lane)
+
+  // Farther ahead, bat is still high in the forest canopy and guides player LEFT
+  const farAhead = evaluateBikeBatEncounter({
+    bikeMeter: firstBat.meter - 55,
+    bikeLateral: 0,
+    elapsed: 0,
+    resolvedIds: [],
+  });
+  assert.equal(farAhead.activeWaveId, firstBat.id);
+  assert.equal(farAhead.dodgeHint, 'left');
+  assert.ok(farAhead.batHeight > 3.5, 'Bat should start high in the night canopy before swooping down');
+
+  // Closer in, bat descends toward motorcycle height
+  const closeIn = evaluateBikeBatEncounter({
+    bikeMeter: firstBat.meter - 6,
+    bikeLateral: 0,
+    elapsed: 0,
+    resolvedIds: [],
+  });
+  assert.ok(closeIn.batHeight < farAhead.batHeight, 'Bat must descend toward rider level as it swoops in');
+
+  // Direct hit on bat plane triggers flip collision outcome
+  const struck = evaluateBikeBatEncounter({
+    bikeMeter: firstBat.meter,
+    bikeLateral: firstBat.targetLateral,
+    elapsed: 0,
+    resolvedIds: [],
+  });
+  assert.equal(struck.outcome, 'hit');
+  assert.equal(struck.resolvedWaveId, firstBat.id);
+
+  // Swerving to the opposite lane cleanly dodges the swooping bat
+  const dodged = evaluateBikeBatEncounter({
+    bikeMeter: firstBat.meter + 2.8,
+    bikeLateral: -1.8,
+    elapsed: 0,
+    resolvedIds: [],
+  });
+  assert.equal(dodged.outcome, 'dodged');
+  assert.equal(dodged.resolvedWaveId, firstBat.id);
+});
+
 
 
 

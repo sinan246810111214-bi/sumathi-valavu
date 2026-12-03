@@ -96,7 +96,8 @@ export const GameHud: React.FC<GameHudProps> = ({
   onInteract,
 }) => {
   const isPlaying = hud.phase === 'playing';
-  const isBikeCinematic = hud.phase === 'cinematic_bike';
+  const isRidingBike = hud.phase === 'riding_bike';
+  const isBikeCrash = hud.phase === 'bike_crash';
   const isDawnCinematic = hud.phase === 'cinematic_dawn';
   const isJumpscare = hud.phase === 'jumpscare';
 
@@ -263,8 +264,8 @@ export const GameHud: React.FC<GameHudProps> = ({
         </div>
       )}
 
-      {/* TOP-LEFT: Distance, Landmark, Objective Hint (+ compact Survival Bars when Touch Controls are ON) */}
-      <div className="absolute top-3 left-3.5 sm:top-5 sm:left-6 flex flex-col gap-0.5 sm:gap-1 max-w-[168px] sm:max-w-xs hud-text-shadow">
+      {/* TOP-LEFT: Distance, Landmark, Objective Hint (+ compact Survival / Bike telemetry) */}
+      <div className="absolute top-3 left-3.5 sm:top-5 sm:left-6 flex flex-col gap-0.5 sm:gap-1 max-w-[196px] sm:max-w-xs hud-text-shadow">
         <div className="flex items-baseline gap-1.5 sm:gap-2">
           <span className="font-mono-num text-2xl sm:text-4xl font-semibold tracking-tight text-[#f2ede2]">
             {hud.distanceMeters}
@@ -272,13 +273,17 @@ export const GameHud: React.FC<GameHudProps> = ({
           <span className="font-mono-num text-xs text-[#9ca7b8]">
             / {TOTAL_ROAD_METERS} m
           </span>
-          {isBikeCinematic && (
-            <span className="ml-2 font-mono-num text-sm text-amber-300">
+          {isRidingBike && (
+            <span
+              className={`ml-1.5 font-mono-num text-sm sm:text-base font-semibold ${
+                hud.bikeBoostActive ? 'text-amber-300' : 'text-sky-200'
+              }`}
+            >
               {hud.bikeSpeedKmh} km/h
             </span>
           )}
         </div>
-        <div className="w-32 sm:w-44 h-[2px] bg-white/15 overflow-hidden">
+        <div className="w-36 sm:w-48 h-[2px] bg-white/15 overflow-hidden">
           <div
             className="h-full bg-[#e2aa49] transition-transform duration-150 origin-left"
             style={{ transform: `scaleX(${progressPct / 100})` }}
@@ -290,6 +295,32 @@ export const GameHud: React.FC<GameHudProps> = ({
         {isPlaying && (
           <div className="text-[10px] sm:text-xs text-[#e2be78]/90 leading-snug">
             {hud.objectiveHint}
+          </div>
+        )}
+
+        {isRidingBike && (
+          <div className="mt-1 flex flex-col gap-1 text-[11px] sm:text-xs text-[#d6dce6]">
+            <div className="flex items-center gap-2">
+              <span className="text-[#9ca7b8]">ബാലൻസ്</span>
+              <div className="flex items-center gap-1">
+                {Array.from({ length: hud.bikeMaxStability }).map((_, i) => (
+                  <span
+                    key={i}
+                    className={`w-5 h-1.5 ${
+                      i < hud.bikeStability ? 'bg-amber-400' : 'bg-red-900/70'
+                    }`}
+                  />
+                ))}
+              </div>
+            </div>
+            <div className="flex items-center gap-3 font-mono-num text-[11px]">
+              <span className="text-amber-200">
+                സുമതി: {hud.bikeDodges}/{hud.bikeTotalAmbushes}
+              </span>
+              <span className="text-sky-200">
+                വവ്വാൽ: {hud.bikeBatDodges}/{hud.bikeTotalBats}
+              </span>
+            </div>
           </div>
         )}
 
@@ -340,7 +371,7 @@ export const GameHud: React.FC<GameHudProps> = ({
           </button>
         )}
 
-        {isPlaying && (
+        {(isPlaying || isRidingBike) && (
           <button
             type="button"
             tabIndex={-1}
@@ -388,7 +419,7 @@ export const GameHud: React.FC<GameHudProps> = ({
           </svg>
         </button>
 
-        {isPlaying && (
+        {(isPlaying || isRidingBike) && (
           <>
             <button
               type="button"
@@ -486,7 +517,30 @@ export const GameHud: React.FC<GameHudProps> = ({
         </>
       )}
 
-      {/* HIGH-PRIORITY SURVIVAL WARNING ALERT (when Sumathi stalks or chases) */}
+      {/* HIGH-PRIORITY BIKE DODGE TELEGRAPH (Sumathi ambush or Swooping Bat) */}
+      {isRidingBike && hud.bikeDodgeHint && hud.bikeThreatKind && (
+        <div
+          data-testid="bike-dodge-alert"
+          className={`fixed top-14 sm:top-8 left-1/2 -translate-x-1/2 w-[90vw] max-w-md px-4 py-2.5 text-center border hud-text-shadow ${
+            hud.bikeThreatKind === 'bat'
+              ? 'bg-[#1c1026]/92 border-amber-400/75 text-amber-100'
+              : 'bg-[#2a090e]/92 border-red-500/75 text-red-100'
+          }`}
+        >
+          <div className="text-[11px] uppercase tracking-wider opacity-85">
+            {hud.bikeThreatKind === 'bat'
+              ? 'വവ്വാൽ പക്ഷി പറന്നിറങ്ങുന്നു!'
+              : 'സുമതി റോഡിൽ പ്രത്യക്ഷപ്പെട്ടു!'}
+          </div>
+          <div className="mt-0.5 text-sm sm:text-base font-bold">
+            {hud.bikeDodgeHint === 'left'
+              ? '◀ ഇടത്തേക്ക് വെട്ടിക്കൂ (A / ←)'
+              : 'വലത്തേക്ക് വെട്ടിക്കൂ (D / →) ▶'}
+          </div>
+        </div>
+      )}
+
+      {/* HIGH-PRIORITY SURVIVAL WARNING ALERT (when Sumathi stalks or chases on foot) */}
       {isPlaying && hud.warningAlert && !isJumpscare && (
         <div
           className={`fixed left-1/2 -translate-x-1/2 w-[90vw] max-w-md px-4 py-2 text-center bg-[#240a0e]/92 border border-red-500/60 text-xs sm:text-sm font-medium text-red-100 hud-text-shadow ${
@@ -498,7 +552,7 @@ export const GameHud: React.FC<GameHudProps> = ({
       )}
 
       {/* TRANSIENT STORY / ITEM TOAST (shown when no red warning alert is active) */}
-      {hud.toastMessage && !hud.warningAlert && !isJumpscare && (
+      {hud.toastMessage && !hud.warningAlert && !isJumpscare && !(isRidingBike && hud.bikeDodgeHint) && (
         <div
           className={`fixed left-1/2 -translate-x-1/2 w-[90vw] max-w-lg px-4 py-2 text-center bg-[#080b12]/88 border border-white/15 text-xs sm:text-sm text-[#ebe5d9] hud-text-shadow ${
             showTouchControls ? 'top-[224px] sm:top-18' : 'top-20 sm:top-18'
@@ -508,18 +562,44 @@ export const GameHud: React.FC<GameHudProps> = ({
         </div>
       )}
 
-      {/* CINEMATIC SUBTITLE CAPTION */}
-      {(isBikeCinematic || isDawnCinematic) && (
-        <div className="fixed bottom-12 left-1/2 -translate-x-1/2 px-5 py-2.5 bg-[#080c14]/82 border border-amber-400/35 text-xs sm:text-sm text-amber-100 hud-text-shadow text-center max-w-[90vw]">
-          {isBikeCinematic
-            ? 'ബൈക്ക് എസ്കേപ്പ് — കൊടുംവളവ് കടന്ന് മെയിൻ റോഡിലേക്ക്...'
+      {/* CINEMATIC / CRASH SUBTITLE CAPTION */}
+      {(isDawnCinematic || isBikeCrash) && (
+        <div
+          className={`fixed bottom-12 left-1/2 -translate-x-1/2 px-5 py-2.5 border text-xs sm:text-sm hud-text-shadow text-center max-w-[90vw] ${
+            isBikeCrash
+              ? 'bg-[#25090d]/90 border-red-500/60 text-red-100'
+              : 'bg-[#080c14]/82 border-amber-400/35 text-amber-100'
+          }`}
+        >
+          {isBikeCrash
+            ? 'വവ്വാൽ പക്ഷി ബൈക്കിൽ വന്നിടിച്ചു! ബൈക്ക് നിയന്ത്രണം വിട്ട് മറിയുന്നു...'
             : 'കൽവിളക്ക് തെളിഞ്ഞു — സുമതി വളവിൽ പുലർച്ചെ വെളിച്ചം പരക്കുന്നു...'}
         </div>
       )}
 
-      {/* BOTTOM-LEFT: Minimalist Survival Bars on Desktop (when Touch Controls are OFF) */}
+      {/* BOTTOM-LEFT: Minimalist Survival Bars or Flat Bike Controls Hint on Desktop */}
       {isPlaying && !showTouchControls && (
         <div className="absolute bottom-6 left-6">{survivalBars}</div>
+      )}
+      {isRidingBike && !showTouchControls && (
+        <div className="absolute bottom-6 left-6 text-xs text-[#cfd6e0]/90 hud-text-shadow flex items-center gap-3">
+          <span>
+            <strong className="font-mono-num text-amber-300">A / D</strong> ·{' '}
+            <strong className="font-mono-num text-amber-300">← / →</strong> വെട്ടിക്കുക
+          </span>
+          <span className="text-white/25">|</span>
+          <span>
+            <strong className="font-mono-num text-amber-300">W / ↑</strong> വേഗം
+          </span>
+          <span className="text-white/25">|</span>
+          <span>
+            <strong className="font-mono-num text-amber-300">Shift</strong> ബൂസ്റ്റ്
+          </span>
+          <span className="text-white/25">|</span>
+          <span>
+            <strong className="font-mono-num text-amber-300">S / ↓</strong> ബ്രേക്ക്
+          </span>
+        </div>
       )}
 
       {/* BOTTOM-CENTER: Minimal Transparent Inventory Slots (compact on mobile portrait) */}
