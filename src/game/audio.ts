@@ -17,17 +17,13 @@ export interface DynamicAmbientMix {
   whisperMaxInterval: number;
 }
 
-/**
- * Pure perceptual mix curve mapping HUD `dangerLevel` (0..1) and `dawnProgress` (0..1)
- * to continuous haunting wind and spectral whisper intensities.
- */
 export function computeDynamicAmbientMix(
   dangerLevel: number,
   dawnProgress = 0
 ): DynamicAmbientMix {
   const d = Math.max(0, Math.min(1, Number.isFinite(dangerLevel) ? dangerLevel : 0));
   const dawn = Math.max(0, Math.min(1, Number.isFinite(dawnProgress) ? dawnProgress : 0));
-  const night = 1 - dawn;
+  const fullGameFactor = Math.max(0.75, 1 - dawn * 0.25);
 
   const whisperNorm = Math.max(0, (d - 0.06) / 0.94);
   const hauntingCurve = Math.pow(d, 1.2);
@@ -35,20 +31,19 @@ export function computeDynamicAmbientMix(
 
   return {
     danger: d,
-    ambientMasterGain: (0.25 + d * 0.25) * Math.max(0.15, night),
-    baseWindGain: (0.22 + d * 0.56) * night,
+    ambientMasterGain: (0.45 + d * 0.45) * fullGameFactor,
+    baseWindGain: (0.6 + d * 0.3) * fullGameFactor,
     baseWindFreq: 210 + d * 240,
     baseWindQ: 1.4 + d * 1.6,
-    hauntingWindGain: (0.02 + hauntingCurve * 0.62) * night,
+    hauntingWindGain: (0.1 + hauntingCurve * 0.6) * fullGameFactor,
     hauntingWindFreq: 420 + d * 360,
     hauntingWindQ: 6.5 + d * 7.5,
-    hauntingMoanGain: hauntingCurve * 0.16 * night,
+    hauntingMoanGain: hauntingCurve * 0.16 * fullGameFactor,
     hauntingMoanFreq: 185 + d * 115,
-    whisperBedGain: whisperCurve * 0.54 * night,
+    whisperBedGain: whisperCurve * 0.54 * fullGameFactor,
     whisperFormantFreq: 1280 + d * 680,
     whisperPanRate: 0.24 + d * 0.68,
-    whisperBurstVolume:
-      d >= 0.12 && night > 0.2 ? (0.09 + Math.pow(d, 1.1) * 0.42) * night : 0,
+    whisperBurstVolume: (0.09 + Math.pow(d, 1.1) * 0.42) * fullGameFactor,
     whisperMinInterval: Math.max(1.1, 5.4 - d * 4.1),
     whisperMaxInterval: Math.max(2.2, 9.2 - d * 6.5),
   };
@@ -56,7 +51,7 @@ export function computeDynamicAmbientMix(
 
 export interface PanicBreathingParams {
   active: boolean;
-  panicIntensity: number; // 0..1 across fear (70..100]
+  panicIntensity: number;
   volume: number;
   pitchMultiplier: number;
   cycleIntervalSec: number;
@@ -67,19 +62,15 @@ export interface PanicBreathingParams {
   throatTensionFreq: number;
 }
 
-/**
- * Pure panic-breathing curve active when HUD `fear` exceeds 70%.
- * Accelerates breathing cadence, pitch, vocal-tract formant tension, and volume up to 100% fear.
- */
 export function computePanicBreathingParams(
   fear: number,
   dawnProgress = 0
 ): PanicBreathingParams {
   const f = Math.max(0, Math.min(100, Number.isFinite(fear) ? fear : 0));
   const dawn = Math.max(0, Math.min(1, Number.isFinite(dawnProgress) ? dawnProgress : 0));
-  const night = 1 - dawn;
+  const fullGameFactor = Math.max(0.4, 1 - dawn * 0.6);
 
-  if (f <= 70 || dawn >= 0.5) {
+  if (f <= 70) {
     return {
       active: false,
       panicIntensity: 0,
@@ -98,7 +89,7 @@ export function computePanicBreathingParams(
   return {
     active: true,
     panicIntensity: panic,
-    volume: (0.16 + Math.pow(panic, 0.9) * 0.32) * night,
+    volume: (0.16 + Math.pow(panic, 0.9) * 0.32) * fullGameFactor,
     pitchMultiplier: 1.0 + panic * 0.58,
     cycleIntervalSec: 1.32 - panic * 0.76,
     inhaleDurationSec: 0.42 - panic * 0.19,
@@ -109,10 +100,16 @@ export function computePanicBreathingParams(
   };
 }
 
-/**
- * Procedural 3D Spatial Web Audio API Engine for Sumathi Valavu.
- * Zero external audio file dependencies — 100% synthesized in real-time.
- */
+export const HORROR_AUDIO_URLS = {
+  heartbeat: 'https://files.catbox.moe/hne7jf.mp3',
+  jumpscare: 'https://files.catbox.moe/ycddbw.mp3',
+  wind: 'https://files.catbox.moe/7rvnhg.mp3',
+  crickets: 'https://files.catbox.moe/3rdhqr.mp3',
+  anklet: 'https://files.catbox.moe/rorbb7.mp3',
+  cryWhisper: 'https://files.catbox.moe/7lq5d8.mp3',
+  gameOverVoice: 'https://files.catbox.moe/xxfdmf.mp3',
+} as const;
+
 export class SumathiAudioEngine {
   private ctx: AudioContext | null = null;
   private masterGain: GainNode | null = null;
@@ -120,57 +117,139 @@ export class SumathiAudioEngine {
   private noiseBuffer: AudioBuffer | null = null;
   private pinkNoiseBuffer: AudioBuffer | null = null;
 
-  // 3D Positional audio for Sumathi & close-field localized player panic breathing
   private sumathiPanner: PannerNode | null = null;
   private sumathiGain: GainNode | null = null;
   private breathPanner: PannerNode | null = null;
   private breathBusGain: GainNode | null = null;
 
-  // Continuous ambient layers (Base Midnight Wind + Haunting Howling Wind + Spectral Whispers + Sub-Drone)
-  private windSrc: AudioBufferSourceNode | null = null;
-  private windFilter: BiquadFilterNode | null = null;
-  private windGain: GainNode | null = null;
-
-  private hauntingWindSrc: AudioBufferSourceNode | null = null;
-  private hauntingWindFilter: BiquadFilterNode | null = null;
-  private hauntingWindGain: GainNode | null = null;
-  private hauntingMoanOsc: OscillatorNode | null = null;
-  private hauntingMoanLfo: OscillatorNode | null = null;
-  private hauntingMoanGain: GainNode | null = null;
-
-  private whisperBedSrc: AudioBufferSourceNode | null = null;
-  private whisperFormant1: BiquadFilterNode | null = null;
-  private whisperFormant2: BiquadFilterNode | null = null;
-  private whisperBreathLfo: OscillatorNode | null = null;
-  private whisperBedGain: GainNode | null = null;
-  private whisperPanner: StereoPannerNode | null = null;
-
   private droneOsc: OscillatorNode | null = null;
   private droneGain: GainNode | null = null;
 
-  // Bike engine nodes (for Action Ending)
   private bikeOsc: OscillatorNode | null = null;
   private bikeSubOsc: OscillatorNode | null = null;
   private bikeGain: GainNode | null = null;
 
+  private windAudio: HTMLAudioElement | null = null;
+  private cricketsAudio: HTMLAudioElement | null = null;
+  private ankletAudio: HTMLAudioElement | null = null;
+  private heartbeatAudio: HTMLAudioElement | null = null;
+  private cryWhisperAudio: HTMLAudioElement | null = null;
+  private jumpscareAudio: HTMLAudioElement | null = null;
+  private gameOverVoiceAudio: HTMLAudioElement | null = null;
+  private mp3Initialized = false;
+
   private muted = false;
   private unlocked = false;
-  private loopsActive = false;
+  private loopsActive = true;
+  private gameplayElapsed = 0;
   private currentDangerLevel = 0;
   private currentFear = 0;
   private currentDawnProgress = 0;
-  private cricketTimer = 0;
-  private ankletTimer = 0;
-  private cryTimer = 2.5;
-  private heartbeatTimer = 0;
-  private whisperTimer = 2.4;
+  private cryLeadCooldown = 0;
   private breathTimer = 0.2;
 
+  private setupMp3Players(): void {
+    if (this.mp3Initialized || typeof Audio === 'undefined') return;
+    this.mp3Initialized = true;
+
+    const createLoop = (url: string, initialVol = 0): HTMLAudioElement => {
+      const el = new Audio(url);
+      el.loop = true;
+      el.preload = 'auto';
+      el.volume = Math.max(0, Math.min(1, initialVol));
+      return el;
+    };
+
+    const createOneShot = (url: string, vol: number): HTMLAudioElement => {
+      const el = new Audio(url);
+      el.loop = false;
+      el.preload = 'auto';
+      el.volume = Math.max(0, Math.min(1, vol));
+      return el;
+    };
+
+    this.windAudio = createLoop(HORROR_AUDIO_URLS.wind, 0.9);
+    this.cricketsAudio = createLoop(HORROR_AUDIO_URLS.crickets, 0.9);
+    this.ankletAudio = createLoop(HORROR_AUDIO_URLS.anklet, 1);
+    this.heartbeatAudio = createLoop(HORROR_AUDIO_URLS.heartbeat, 0);
+    this.cryWhisperAudio = createOneShot(HORROR_AUDIO_URLS.cryWhisper, 0.85);
+    this.jumpscareAudio = createOneShot(HORROR_AUDIO_URLS.jumpscare, 0.95);
+    this.gameOverVoiceAudio = createOneShot(HORROR_AUDIO_URLS.gameOverVoice, 0.95);
+  }
+
+  private safePlay(el: HTMLAudioElement | null, restart = false): void {
+    if (!el) return;
+    if (restart) {
+      try {
+        el.currentTime = 0;
+      } catch {
+        // Ignore seek errors before metadata loads
+      }
+    }
+    if (el.paused) {
+      void el.play().catch(() => {
+        // Handled cleanly when user interacts
+      });
+    }
+  }
+
+  private safePause(el: HTMLAudioElement | null): void {
+    if (!el) return;
+    if (!el.paused) {
+      el.pause();
+    }
+  }
+
+  private syncMp3Loops(): void {
+    if (!this.mp3Initialized) return;
+
+    if (this.muted || !this.loopsActive) {
+      this.safePause(this.windAudio);
+      this.safePause(this.cricketsAudio);
+      this.safePause(this.ankletAudio);
+      this.safePause(this.heartbeatAudio);
+      return;
+    }
+
+    const mix = computeDynamicAmbientMix(
+      this.currentDangerLevel,
+      this.currentDawnProgress
+    );
+
+    // 1. Wind: kept at 90% (0.9) throughout the game
+    if (this.windAudio) {
+      this.windAudio.volume = 0.9;
+      this.safePlay(this.windAudio);
+    }
+
+    // 2. Crickets: kept at 90% (0.9) throughout the game
+    if (this.cricketsAudio) {
+      this.cricketsAudio.volume = 0.9;
+      this.safePlay(this.cricketsAudio);
+    }
+
+    // 3. Heartbeat: starts ONLY after 10 seconds of gameplay, standalone,
+    // increases in volume as Sumathi / danger / fear gets closer to catching the player
+    if (this.heartbeatAudio) {
+      if (this.gameplayElapsed >= 10) {
+        const catchProximity = Math.max(mix.danger, this.currentFear / 100);
+        const hbVol = Math.max(0.22, Math.min(1, 0.25 + catchProximity * 0.75));
+        this.heartbeatAudio.volume = hbVol;
+        this.safePlay(this.heartbeatAudio);
+      } else {
+        this.heartbeatAudio.volume = 0;
+        this.safePause(this.heartbeatAudio);
+      }
+    }
+  }
+
   public init(): void {
+    this.setupMp3Players();
     if (this.unlocked) {
       if (this.ctx && this.ctx.state === 'suspended') {
         void this.ctx.resume();
       }
+      this.syncMp3Loops();
       return;
     }
 
@@ -178,14 +257,18 @@ export class SumathiAudioEngine {
       window.AudioContext ||
       (window as unknown as { webkitAudioContext: typeof AudioContext })
         .webkitAudioContext;
-    if (!AudioCtx) return;
+    if (!AudioCtx) {
+      this.unlocked = true;
+      this.syncMp3Loops();
+      return;
+    }
 
     try {
       const ctx = new AudioCtx();
       this.ctx = ctx;
 
       const master = ctx.createGain();
-      master.gain.value = this.muted ? 0 : 0.85;
+      master.gain.value = this.muted ? 0 : 0.9;
       if (typeof ctx.createDynamicsCompressor === 'function') {
         const comp = ctx.createDynamicsCompressor();
         comp.threshold.value = -14;
@@ -200,7 +283,6 @@ export class SumathiAudioEngine {
       }
       this.masterGain = master;
 
-      // Pre-generate 2s white noise buffer (footsteps, rustles, crisp sibilants)
       const sampleRate = ctx.sampleRate;
       const whiteBuf = ctx.createBuffer(1, sampleRate * 2, sampleRate);
       const whiteData = whiteBuf.getChannelData(0);
@@ -209,16 +291,15 @@ export class SumathiAudioEngine {
       }
       this.noiseBuffer = whiteBuf;
 
-      // Pre-generate 3s pink noise buffer (organic wind, haunting gusts, breathy whispers)
       const pinkBuf = ctx.createBuffer(1, sampleRate * 3, sampleRate);
       const pinkData = pinkBuf.getChannelData(0);
-      let b0 = 0;
-      let b1 = 0;
-      let b2 = 0;
-      let b3 = 0;
-      let b4 = 0;
-      let b5 = 0;
-      let b6 = 0;
+      let b0 = 0,
+        b1 = 0,
+        b2 = 0,
+        b3 = 0,
+        b4 = 0,
+        b5 = 0,
+        b6 = 0;
       for (let i = 0; i < pinkData.length; i++) {
         const white = Math.random() * 2 - 1;
         b0 = 0.99886 * b0 + white * 0.0555179;
@@ -232,146 +313,22 @@ export class SumathiAudioEngine {
       }
       this.pinkNoiseBuffer = pinkBuf;
 
-      // Master Ambient Bus
       const ambientGain = ctx.createGain();
-      ambientGain.gain.value = this.loopsActive ? 0.25 : 0;
+      ambientGain.gain.value = this.loopsActive ? 0.15 : 0;
       ambientGain.connect(master);
       this.ambientGain = ambientGain;
 
-      // --- Layer 1: Base Midnight Wind ---
-      const windSrc = ctx.createBufferSource();
-      windSrc.buffer = pinkBuf;
-      windSrc.loop = true;
-
-      const windFilter = ctx.createBiquadFilter();
-      windFilter.type = 'bandpass';
-      windFilter.frequency.value = 210;
-      windFilter.Q.value = 1.4;
-
-      const windGain = ctx.createGain();
-      windGain.gain.value = 0.22;
-
-      windSrc.connect(windFilter);
-      windFilter.connect(windGain);
-      windGain.connect(ambientGain);
-      windSrc.start();
-
-      this.windSrc = windSrc;
-      this.windFilter = windFilter;
-      this.windGain = windGain;
-
-      // --- Layer 2: Haunting Howling Wind (high-Q whistling gusts + eerie hollow moan) ---
-      const hauntingWindSrc = ctx.createBufferSource();
-      hauntingWindSrc.buffer = pinkBuf;
-      hauntingWindSrc.loop = true;
-
-      const hauntingWindFilter = ctx.createBiquadFilter();
-      hauntingWindFilter.type = 'bandpass';
-      hauntingWindFilter.frequency.value = 420;
-      hauntingWindFilter.Q.value = 6.5;
-
-      const hauntingWindGain = ctx.createGain();
-      hauntingWindGain.gain.value = 0.02;
-
-      hauntingWindSrc.connect(hauntingWindFilter);
-      hauntingWindFilter.connect(hauntingWindGain);
-      hauntingWindGain.connect(ambientGain);
-      hauntingWindSrc.start(0, 0.7);
-
-      const hauntingMoanOsc = ctx.createOscillator();
-      hauntingMoanOsc.type = 'sine';
-      hauntingMoanOsc.frequency.value = 185;
-
-      const hauntingMoanLfo = ctx.createOscillator();
-      hauntingMoanLfo.type = 'sine';
-      hauntingMoanLfo.frequency.value = 0.32;
-      const moanLfoDepth = ctx.createGain();
-      moanLfoDepth.gain.value = 22;
-      hauntingMoanLfo.connect(moanLfoDepth);
-      moanLfoDepth.connect(hauntingMoanOsc.frequency);
-
-      const hauntingMoanGain = ctx.createGain();
-      hauntingMoanGain.gain.value = 0.0;
-
-      hauntingMoanOsc.connect(hauntingMoanGain);
-      hauntingMoanGain.connect(ambientGain);
-      hauntingMoanOsc.start();
-      hauntingMoanLfo.start();
-
-      this.hauntingWindSrc = hauntingWindSrc;
-      this.hauntingWindFilter = hauntingWindFilter;
-      this.hauntingWindGain = hauntingWindGain;
-      this.hauntingMoanOsc = hauntingMoanOsc;
-      this.hauntingMoanLfo = hauntingMoanLfo;
-      this.hauntingMoanGain = hauntingMoanGain;
-
-      // --- Layer 3: Continuous Spectral Whisper Bed (dual vocal formant filters + breath LFO + stereo drift) ---
-      const whisperBedSrc = ctx.createBufferSource();
-      whisperBedSrc.buffer = whiteBuf;
-      whisperBedSrc.loop = true;
-
-      const whisperFormant1 = ctx.createBiquadFilter();
-      whisperFormant1.type = 'bandpass';
-      whisperFormant1.frequency.value = 1280;
-      whisperFormant1.Q.value = 4.4;
-
-      const whisperFormant2 = ctx.createBiquadFilter();
-      whisperFormant2.type = 'bandpass';
-      whisperFormant2.frequency.value = 2650;
-      whisperFormant2.Q.value = 5.2;
-
-      // Breath-like amplitude modulation so whispers inhale/exhale organically
-      const whisperBreathGate = ctx.createGain();
-      whisperBreathGate.gain.value = 0.65;
-      const whisperBreathLfo = ctx.createOscillator();
-      whisperBreathLfo.type = 'sine';
-      whisperBreathLfo.frequency.value = 0.48;
-      const whisperBreathDepth = ctx.createGain();
-      whisperBreathDepth.gain.value = 0.35;
-      whisperBreathLfo.connect(whisperBreathDepth);
-      whisperBreathDepth.connect(whisperBreathGate.gain);
-
-      const whisperBedGain = ctx.createGain();
-      whisperBedGain.gain.value = 0.0;
-
-      whisperBedSrc.connect(whisperFormant1);
-      whisperBedSrc.connect(whisperFormant2);
-      whisperFormant1.connect(whisperBreathGate);
-      whisperFormant2.connect(whisperBreathGate);
-      whisperBreathGate.connect(whisperBedGain);
-
-      if (typeof ctx.createStereoPanner === 'function') {
-        const whisperPanner = ctx.createStereoPanner();
-        whisperPanner.pan.value = 0;
-        whisperBedGain.connect(whisperPanner);
-        whisperPanner.connect(ambientGain);
-        this.whisperPanner = whisperPanner;
-      } else {
-        whisperBedGain.connect(ambientGain);
-      }
-
-      whisperBedSrc.start(0, 0.35);
-      whisperBreathLfo.start();
-
-      this.whisperBedSrc = whisperBedSrc;
-      this.whisperFormant1 = whisperFormant1;
-      this.whisperFormant2 = whisperFormant2;
-      this.whisperBreathLfo = whisperBreathLfo;
-      this.whisperBedGain = whisperBedGain;
-
-      // --- Layer 4: Subtle Eerie Sub-Drone ---
       const droneOsc = ctx.createOscillator();
       droneOsc.type = 'sine';
       droneOsc.frequency.value = 46;
       const droneGain = ctx.createGain();
-      droneGain.gain.value = 0.04;
+      droneGain.gain.value = 0.02;
       droneOsc.connect(droneGain);
       droneGain.connect(ambientGain);
       droneOsc.start();
       this.droneOsc = droneOsc;
       this.droneGain = droneGain;
 
-      // 3D Positional Panner for Sumathi (Anklets + Wail)
       const panner = ctx.createPanner();
       panner.panningModel = 'HRTF';
       panner.distanceModel = 'inverse';
@@ -386,7 +343,6 @@ export class SumathiAudioEngine {
       this.sumathiPanner = panner;
       this.sumathiGain = sGain;
 
-      // Close-field localized 3D panner anchored to the player's mouth/chest for panicked heavy breathing
       const breathBus = ctx.createGain();
       breathBus.gain.value = this.loopsActive ? 1.0 : 0.0;
       breathBus.connect(master);
@@ -404,8 +360,10 @@ export class SumathiAudioEngine {
 
       this.unlocked = true;
       this.setDangerLevel(this.currentDangerLevel, this.currentDawnProgress, 0);
+      this.syncMp3Loops();
     } catch {
-      // Headless or restricted audio contexts fail silently
+      this.unlocked = true;
+      this.syncMp3Loops();
     }
   }
 
@@ -413,11 +371,21 @@ export class SumathiAudioEngine {
     this.muted = muted;
     if (this.masterGain && this.ctx) {
       this.masterGain.gain.setTargetAtTime(
-        muted ? 0 : 0.85,
+        muted ? 0 : 0.9,
         this.ctx.currentTime,
         0.04
       );
     }
+    if (this.cryWhisperAudio) {
+      this.cryWhisperAudio.muted = muted;
+    }
+    if (this.jumpscareAudio) {
+      this.jumpscareAudio.muted = muted;
+    }
+    if (this.gameOverVoiceAudio) {
+      this.gameOverVoiceAudio.muted = muted;
+    }
+    this.syncMp3Loops();
   }
 
   public isMuted(): boolean {
@@ -433,9 +401,11 @@ export class SumathiAudioEngine {
       this.breathBusGain.gain.setTargetAtTime(0, this.ctx.currentTime, 0.06);
     }
     this.stopBikeEngine();
+    this.syncMp3Loops();
   }
 
   public resumeLoops(): void {
+    this.setupMp3Players();
     this.loopsActive = true;
     if (this.ctx && this.ctx.state === 'suspended') {
       void this.ctx.resume();
@@ -446,7 +416,7 @@ export class SumathiAudioEngine {
         this.currentDawnProgress
       );
       this.ambientGain.gain.setTargetAtTime(
-        mix.ambientMasterGain,
+        mix.ambientMasterGain * 0.3,
         this.ctx.currentTime,
         0.12
       );
@@ -454,11 +424,9 @@ export class SumathiAudioEngine {
     if (this.breathBusGain && this.ctx) {
       this.breathBusGain.gain.setTargetAtTime(1.0, this.ctx.currentTime, 0.08);
     }
+    this.syncMp3Loops();
   }
 
-  /**
-   * Synchronizes the player's HUD `fear` value (0..100) for localized heavy breathing (>70%).
-   */
   public setFearLevel(
     fear: number,
     dawnProgress = this.currentDawnProgress
@@ -469,97 +437,22 @@ export class SumathiAudioEngine {
     this.currentDawnProgress = Math.max(0, Math.min(1, dawnProgress));
 
     if (clampedFear > 70 && prevFear <= 70) {
-      // Trigger the first heavy breath almost immediately upon crossing the 70% panic threshold
       this.breathTimer = Math.min(this.breathTimer, 0.08);
     } else if (clampedFear <= 70) {
       this.breathTimer = 0.25;
     }
+    this.syncMp3Loops();
   }
 
-  /**
-   * Synchronizes continuous haunting wind and spectral whisper layers directly to
-   * the current HUD `dangerLevel` (0..1) and optional dawn fade (0..1).
-   */
   public setDangerLevel(
     dangerLevel: number,
     dawnProgress = this.currentDawnProgress,
-    elapsed = 0
+    _elapsed = 0
   ): void {
-    const prevDanger = this.currentDangerLevel;
     const mix = computeDynamicAmbientMix(dangerLevel, dawnProgress);
     this.currentDangerLevel = mix.danger;
     this.currentDawnProgress = Math.max(0, Math.min(1, dawnProgress));
-
-    // If danger jumps upward sharply, shorten pending whisper timer so eerie whispers react promptly
-    if (mix.danger - prevDanger > 0.15 && this.whisperTimer > mix.whisperMinInterval) {
-      this.whisperTimer = mix.whisperMinInterval * 0.5;
-    }
-
-    if (!this.ctx || !this.unlocked) return;
-    const now = this.ctx.currentTime;
-
-    if (this.ambientGain && this.loopsActive) {
-      this.ambientGain.gain.setTargetAtTime(mix.ambientMasterGain, now, 0.18);
-    }
-
-    // Layer 1: Midnight Wind swells in gain, pitch, and gust turbulence with dangerLevel
-    if (this.windFilter && this.windGain) {
-      const gustMod =
-        Math.sin(elapsed * 0.45) * (75 + mix.danger * 65) +
-        Math.sin(elapsed * 1.15) * (35 + mix.danger * 45);
-      this.windFilter.frequency.setTargetAtTime(
-        Math.max(120, mix.baseWindFreq + gustMod),
-        now,
-        0.15
-      );
-      this.windFilter.Q.setTargetAtTime(mix.baseWindQ, now, 0.18);
-      this.windGain.gain.setTargetAtTime(mix.baseWindGain, now, 0.18);
-    }
-
-    // Layer 2: Haunting Howling Wind & hollow canyon moan
-    if (this.hauntingWindFilter && this.hauntingWindGain) {
-      const howlSweep =
-        Math.sin(elapsed * 0.62) * (95 + mix.danger * 110) +
-        Math.cos(elapsed * 1.42) * (40 + mix.danger * 55);
-      this.hauntingWindFilter.frequency.setTargetAtTime(
-        Math.max(240, mix.hauntingWindFreq + howlSweep),
-        now,
-        0.16
-      );
-      this.hauntingWindFilter.Q.setTargetAtTime(mix.hauntingWindQ, now, 0.18);
-      this.hauntingWindGain.gain.setTargetAtTime(mix.hauntingWindGain, now, 0.18);
-    }
-
-    if (this.hauntingMoanOsc && this.hauntingMoanGain) {
-      const moanDrift = Math.sin(elapsed * 0.37) * 18;
-      this.hauntingMoanOsc.frequency.setTargetAtTime(
-        mix.hauntingMoanFreq + moanDrift,
-        now,
-        0.2
-      );
-      this.hauntingMoanGain.gain.setTargetAtTime(mix.hauntingMoanGain, now, 0.22);
-    }
-
-    // Layer 3: Continuous Spectral Whisper Bed + circling stereo pan
-    if (this.whisperBedGain && this.whisperFormant1 && this.whisperFormant2) {
-      const formantSweep = Math.sin(elapsed * 0.85) * 210;
-      this.whisperFormant1.frequency.setTargetAtTime(
-        Math.max(800, mix.whisperFormantFreq + formantSweep),
-        now,
-        0.14
-      );
-      this.whisperFormant2.frequency.setTargetAtTime(
-        Math.max(1600, mix.whisperFormantFreq * 1.95 - formantSweep * 0.8),
-        now,
-        0.14
-      );
-      this.whisperBedGain.gain.setTargetAtTime(mix.whisperBedGain, now, 0.18);
-    }
-
-    if (this.whisperPanner) {
-      const pan = Math.sin(elapsed * mix.whisperPanRate * Math.PI * 2) * 0.82;
-      this.whisperPanner.pan.setTargetAtTime(pan, now, 0.15);
-    }
+    this.syncMp3Loops();
   }
 
   public updateListener(
@@ -588,7 +481,6 @@ export class SumathiAudioEngine {
       l.setOrientation(fx, fy, fz, 0, 1, 0);
     }
 
-    // Keep close-field heavy breathing panner localized right in front/below the player's face
     if (this.breathPanner) {
       const bx = px + fx * 0.16;
       const by = py - 0.14;
@@ -614,7 +506,7 @@ export class SumathiAudioEngine {
     sumathiDist: number;
     dawnProgress: number;
   }): void {
-    if (!this.ctx || !this.unlocked || this.muted) return;
+    this.setupMp3Players();
     const {
       dt,
       elapsed,
@@ -622,97 +514,76 @@ export class SumathiAudioEngine {
       fear,
       sumathiActive,
       sumathiPos,
-      sumathiMoving,
       sumathiDist,
       dawnProgress,
     } = params;
-    const now = this.ctx.currentTime;
 
-    // Continuous dynamic haunting wind & spectral whisper bed modulation
+    const safeDt = Number.isFinite(dt) && dt > 0 ? Math.min(dt, 0.25) : 0;
+    this.gameplayElapsed += safeDt;
+    this.setFearLevel(fear, dawnProgress);
     this.setDangerLevel(dangerLevel, dawnProgress, elapsed);
+
+    if (this.muted || !this.loopsActive) {
+      this.safePause(this.ankletAudio);
+      return;
+    }
+
     const mix = computeDynamicAmbientMix(dangerLevel, dawnProgress);
 
-    // Intermittent directional ghost whisper phrases that grow louder & more frequent with dangerLevel
-    if (mix.whisperBurstVolume > 0 && this.loopsActive) {
-      this.whisperTimer -= dt;
-      if (this.whisperTimer <= 0) {
-        this.playSpectralWhisper(mix.whisperBurstVolume, mix.danger);
-        const span = Math.max(0.2, mix.whisperMaxInterval - mix.whisperMinInterval);
-        this.whisperTimer = mix.whisperMinInterval + Math.random() * span;
-      }
-    } else {
-      this.whisperTimer = Math.min(this.whisperTimer, 1.4);
-    }
-
-    // Eerie drone intensity rises with horror danger, fades at dawn
-    if (this.droneGain && this.droneOsc) {
-      const targetDrone =
-        Math.max(0, 1 - dawnProgress) *
-        (0.03 + mix.danger * 0.15 + (fear / 100) * 0.08);
-      this.droneGain.gain.setTargetAtTime(targetDrone, now, 0.2);
-      this.droneOsc.frequency.setTargetAtTime(
-        46 + mix.danger * 14,
-        now,
-        0.2
-      );
-    }
-
-    // Kerala midnight crickets (ചീവീടുകൾ) — silence eerily when Sumathi is super close!
-    this.cricketTimer -= dt;
-    if (this.cricketTimer <= 0 && mix.danger < 0.65 && dawnProgress < 0.7) {
-      this.playCricketChirp();
-      this.cricketTimer = 0.35 + Math.random() * 0.9;
-    }
-
-    // Update 3D position of Sumathi
-    if (this.sumathiPanner) {
-      if (this.sumathiPanner.positionX) {
-        this.sumathiPanner.positionX.setValueAtTime(sumathiPos.x, now);
-        this.sumathiPanner.positionY.setValueAtTime(sumathiPos.y + 0.8, now);
-        this.sumathiPanner.positionZ.setValueAtTime(sumathiPos.z, now);
-      } else if (typeof this.sumathiPanner.setPosition === 'function') {
-        this.sumathiPanner.setPosition(
-          sumathiPos.x,
-          sumathiPos.y + 0.8,
-          sumathiPos.z
-        );
+    // Anklet / Kolusu: play raw downloaded MP3 unaltered (no volume/speed changes)
+    if (this.ankletAudio) {
+      if (sumathiActive && sumathiDist < 42) {
+        this.ankletAudio.volume = 1;
+        this.ankletAudio.playbackRate = 1;
+        this.safePlay(this.ankletAudio);
+      } else {
+        this.safePause(this.ankletAudio);
       }
     }
 
-    // Sumathi's 3D Positional Anklet Jingle (കൊലുസിന്റെ ശബ്ദം) & Wail (കരച്ചിൽ)
-    if (sumathiActive && sumathiDist < 42 && dawnProgress < 0.3) {
-      if (sumathiMoving) {
-        this.ankletTimer -= dt;
-        const interval = mix.danger > 0.65 ? 0.36 : 0.72;
-        if (this.ankletTimer <= 0) {
-          this.playAnkletJingle(mix.danger > 0.65 ? 1.0 : 0.7);
-          this.ankletTimer = interval + Math.random() * 0.12;
+    // Cry / Whisper: trigger 3 seconds BEFORE Sumathi arrives to account for 3-4s leading silence in file
+    if (this.cryLeadCooldown > 0) {
+      this.cryLeadCooldown -= safeDt;
+    }
+
+    const sumathiApproachingEarly =
+      sumathiActive && sumathiDist < 52 && sumathiDist >= 10;
+    const dangerBuildingEarly = mix.danger >= 0.25;
+
+    if (
+      (sumathiApproachingEarly || dangerBuildingEarly) &&
+      this.cryLeadCooldown <= 0
+    ) {
+      this.triggerCryWhisperEarly();
+      this.cryLeadCooldown = 8.5;
+    }
+
+    if (this.ctx && this.unlocked) {
+      const now = this.ctx.currentTime;
+      if (this.droneGain && this.droneOsc) {
+        const targetDrone = 0.015 + mix.danger * 0.04;
+        this.droneGain.gain.setTargetAtTime(targetDrone, now, 0.2);
+        this.droneOsc.frequency.setTargetAtTime(46 + mix.danger * 14, now, 0.2);
+      }
+
+      if (this.sumathiPanner) {
+        if (this.sumathiPanner.positionX) {
+          this.sumathiPanner.positionX.setValueAtTime(sumathiPos.x, now);
+          this.sumathiPanner.positionY.setValueAtTime(sumathiPos.y + 0.8, now);
+          this.sumathiPanner.positionZ.setValueAtTime(sumathiPos.z, now);
+        } else if (typeof this.sumathiPanner.setPosition === 'function') {
+          this.sumathiPanner.setPosition(
+            sumathiPos.x,
+            sumathiPos.y + 0.8,
+            sumathiPos.z
+          );
         }
       }
-
-      this.cryTimer -= dt;
-      if (this.cryTimer <= 0 && sumathiDist < 34) {
-        this.playEerieCry();
-        this.cryTimer = 4.2 + Math.random() * 4.5;
-      }
     }
 
-    // Dynamic Heartbeat (ഹൃദയമിടിപ്പ്) driven by danger or high fear
-    const stress = Math.max(mix.danger, fear / 100);
-    if (stress > 0.2 && dawnProgress < 0.5) {
-      this.heartbeatTimer -= dt;
-      const beatInterval = Math.max(0.36, 1.05 - stress * 0.65);
-      if (this.heartbeatTimer <= 0) {
-        this.playHeartbeat(Math.min(1, stress * 1.15));
-        this.heartbeatTimer = beatInterval;
-      }
-    }
-
-    // Localized Panicked Heavy Breathing when HUD fear exceeds 70%
-    this.setFearLevel(fear, dawnProgress);
     const breath = computePanicBreathingParams(fear, dawnProgress);
-    if (breath.active && this.loopsActive) {
-      this.breathTimer -= dt;
+    if (breath.active) {
+      this.breathTimer -= safeDt;
       if (this.breathTimer <= 0) {
         this.playHeavyBreathCycle(breath);
         this.breathTimer = breath.cycleIntervalSec * (0.94 + Math.random() * 0.12);
@@ -720,13 +591,18 @@ export class SumathiAudioEngine {
     }
   }
 
-  /**
-   * Synthesizes a localized panicked inhale + ragged exhale breath cycle anchored to the player's
-   * close-field 3D panner, accelerating in pitch, vocal-tract tension, and volume above 70% fear.
-   */
+  private triggerCryWhisperEarly(): void {
+    this.setupMp3Players();
+    if (!this.muted && this.cryWhisperAudio && this.cryWhisperAudio.paused) {
+      this.cryWhisperAudio.volume = 0.88;
+      this.safePlay(this.cryWhisperAudio, true);
+    }
+  }
+
   private playHeavyBreathCycle(params: PanicBreathingParams): void {
-    if (!this.ctx || !this.pinkNoiseBuffer || !this.noiseBuffer) return;
-    const dest: AudioNode | null = this.breathPanner ?? this.breathBusGain ?? this.masterGain;
+    if (!this.ctx || !this.pinkNoiseBuffer) return;
+    const dest: AudioNode | null =
+      this.breathPanner ?? this.breathBusGain ?? this.masterGain;
     if (!dest) return;
 
     const now = this.ctx.currentTime;
@@ -738,88 +614,34 @@ export class SumathiAudioEngine {
       exhaleDurationSec,
       inhaleFreq,
       exhaleFreq,
-      throatTensionFreq,
     } = params;
 
-    // Subtle organic stereo sway per breath so hyperventilation feels claustrophobic & intimate
-    let cycleDest: AudioNode = dest;
-    if (typeof this.ctx.createStereoPanner === 'function') {
-      const sway = this.ctx.createStereoPanner();
-      const offset = (Math.random() - 0.5) * 0.22;
-      sway.pan.setValueAtTime(offset, now);
-      sway.pan.linearRampToValueAtTime(
-        -offset * 0.7,
-        now + inhaleDurationSec + exhaleDurationSec
-      );
-      sway.connect(dest);
-      cycleDest = sway;
-    }
-
-    // --- 1. Sharp Panicked Inhale (Gasp) ---
     const inSrc = this.ctx.createBufferSource();
     inSrc.buffer = this.pinkNoiseBuffer;
     inSrc.playbackRate.setValueAtTime(pitchMultiplier, now);
 
-    const inFormant1 = this.ctx.createBiquadFilter();
-    inFormant1.type = 'bandpass';
-    inFormant1.frequency.setValueAtTime(inhaleFreq * 0.88, now);
-    inFormant1.frequency.exponentialRampToValueAtTime(
+    const inFilter = this.ctx.createBiquadFilter();
+    inFilter.type = 'bandpass';
+    inFilter.frequency.setValueAtTime(inhaleFreq * 0.88, now);
+    inFilter.frequency.exponentialRampToValueAtTime(
       inhaleFreq * 1.12,
       now + inhaleDurationSec
     );
-    inFormant1.Q.value = 3.2 + panicIntensity * 2.2;
-
-    const inFormant2 = this.ctx.createBiquadFilter();
-    inFormant2.type = 'bandpass';
-    inFormant2.frequency.setValueAtTime(inhaleFreq * 1.85, now);
-    inFormant2.Q.value = 4.2;
+    inFilter.Q.value = 3.2 + panicIntensity * 2.2;
 
     const inGain = this.ctx.createGain();
     inGain.gain.setValueAtTime(0.0001, now);
     inGain.gain.linearRampToValueAtTime(
-      volume * 0.9,
+      volume * 0.85,
       now + inhaleDurationSec * 0.42
     );
     inGain.gain.exponentialRampToValueAtTime(0.0001, now + inhaleDurationSec);
 
-    inSrc.connect(inFormant1);
-    inSrc.connect(inFormant2);
-    inFormant1.connect(inGain);
-    inFormant2.connect(inGain);
-    inGain.connect(cycleDest);
+    inSrc.connect(inFilter);
+    inFilter.connect(inGain);
+    inGain.connect(dest);
     inSrc.start(now, Math.random() * 1.6, inhaleDurationSec + 0.04);
 
-    // Subtle vocal-tract catch / gasping pitch tension during intense panic
-    if (panicIntensity > 0.25) {
-      const gaspOsc = this.ctx.createOscillator();
-      const gaspFilter = this.ctx.createBiquadFilter();
-      const gaspGain = this.ctx.createGain();
-      gaspOsc.type = 'triangle';
-      gaspOsc.frequency.setValueAtTime(throatTensionFreq, now);
-      gaspOsc.frequency.exponentialRampToValueAtTime(
-        throatTensionFreq * 1.22,
-        now + inhaleDurationSec * 0.85
-      );
-      gaspFilter.type = 'bandpass';
-      gaspFilter.frequency.value = throatTensionFreq * 1.6;
-      gaspFilter.Q.value = 3.0;
-      gaspGain.gain.setValueAtTime(0.0001, now);
-      gaspGain.gain.linearRampToValueAtTime(
-        volume * 0.14 * panicIntensity,
-        now + inhaleDurationSec * 0.35
-      );
-      gaspGain.gain.exponentialRampToValueAtTime(
-        0.0001,
-        now + inhaleDurationSec * 0.95
-      );
-      gaspOsc.connect(gaspFilter);
-      gaspFilter.connect(gaspGain);
-      gaspGain.connect(cycleDest);
-      gaspOsc.start(now);
-      gaspOsc.stop(now + inhaleDurationSec);
-    }
-
-    // --- 2. Ragged Panicked Exhale ---
     const pauseGap = Math.max(0.035, 0.08 - panicIntensity * 0.04);
     const exStart = now + inhaleDurationSec + pauseGap;
 
@@ -827,225 +649,27 @@ export class SumathiAudioEngine {
     exSrc.buffer = this.pinkNoiseBuffer;
     exSrc.playbackRate.setValueAtTime(pitchMultiplier * 0.96, exStart);
 
-    const exFormant = this.ctx.createBiquadFilter();
-    exFormant.type = 'bandpass';
-    exFormant.frequency.setValueAtTime(exhaleFreq * 1.06, exStart);
-    exFormant.frequency.exponentialRampToValueAtTime(
+    const exFilter = this.ctx.createBiquadFilter();
+    exFilter.type = 'bandpass';
+    exFilter.frequency.setValueAtTime(exhaleFreq * 1.06, exStart);
+    exFilter.frequency.exponentialRampToValueAtTime(
       Math.max(260, exhaleFreq * 0.82),
       exStart + exhaleDurationSec
     );
-    exFormant.Q.value = 2.6 + panicIntensity * 1.6;
-
-    const exAir = this.ctx.createBiquadFilter();
-    exAir.type = 'bandpass';
-    exAir.frequency.setValueAtTime(exhaleFreq * 2.1, exStart);
-    exAir.Q.value = 3.6;
+    exFilter.Q.value = 2.6 + panicIntensity * 1.6;
 
     const exGain = this.ctx.createGain();
     exGain.gain.setValueAtTime(0.0001, exStart);
-    exGain.gain.linearRampToValueAtTime(
-      volume,
-      exStart + exhaleDurationSec * 0.22
-    );
-    exGain.gain.linearRampToValueAtTime(
-      volume * 0.62,
-      exStart + exhaleDurationSec * 0.58
-    );
+    exGain.gain.linearRampToValueAtTime(volume, exStart + exhaleDurationSec * 0.22);
     exGain.gain.exponentialRampToValueAtTime(
       0.0001,
       exStart + exhaleDurationSec
     );
 
-    exSrc.connect(exFormant);
-    exSrc.connect(exAir);
-    exFormant.connect(exGain);
-    exAir.connect(exGain);
-    exGain.connect(cycleDest);
+    exSrc.connect(exFilter);
+    exFilter.connect(exGain);
+    exGain.connect(dest);
     exSrc.start(exStart, Math.random() * 1.6, exhaleDurationSec + 0.05);
-  }
-
-  /**
-   * Synthesizes a multi-syllable hushed spectral whisper panned left or right near the ear.
-   */
-  private playSpectralWhisper(volume: number, danger: number): void {
-    if (!this.ctx || !this.ambientGain || !this.noiseBuffer) return;
-    const now = this.ctx.currentTime;
-    const syllables = danger > 0.55 ? 3 : 2;
-    const startPan = (Math.random() > 0.5 ? 1 : -1) * (0.45 + Math.random() * 0.45);
-    const endPan = startPan * (0.35 + Math.random() * 0.5);
-
-    let dest: AudioNode = this.ambientGain;
-    let panner: StereoPannerNode | null = null;
-    if (typeof this.ctx.createStereoPanner === 'function') {
-      panner = this.ctx.createStereoPanner();
-      panner.pan.setValueAtTime(startPan, now);
-      panner.pan.linearRampToValueAtTime(endPan, now + syllables * 0.34);
-      panner.connect(this.ambientGain);
-      dest = panner;
-    }
-
-    let cursor = now;
-    for (let s = 0; s < syllables; s++) {
-      const dur = 0.24 + Math.random() * 0.18;
-      const src = this.ctx.createBufferSource();
-      src.buffer = this.noiseBuffer;
-
-      // Primary sibilant vocal formant filter
-      const formant = this.ctx.createBiquadFilter();
-      formant.type = 'bandpass';
-      const fStart = 1450 + Math.random() * 950;
-      const fEnd = Math.max(900, fStart - (260 + Math.random() * 340));
-      formant.frequency.setValueAtTime(fStart, cursor);
-      formant.frequency.exponentialRampToValueAtTime(fEnd, cursor + dur);
-      formant.Q.value = 5.5 + danger * 3.0;
-
-      // Secondary airy high-shelf hiss
-      const airFilter = this.ctx.createBiquadFilter();
-      airFilter.type = 'highpass';
-      airFilter.frequency.value = 950;
-
-      const gain = this.ctx.createGain();
-      const peak = volume * (s === 0 ? 1.0 : 0.82);
-      gain.gain.setValueAtTime(0.0001, cursor);
-      gain.gain.linearRampToValueAtTime(peak, cursor + dur * 0.32);
-      gain.gain.exponentialRampToValueAtTime(0.0001, cursor + dur);
-
-      src.connect(airFilter);
-      airFilter.connect(formant);
-      formant.connect(gain);
-      gain.connect(dest);
-
-      src.start(cursor, Math.random() * 1.1, dur + 0.04);
-
-      // Subtle eerie breathy pitch shadow on higher danger levels
-      if (danger > 0.35 && s === syllables - 1) {
-        const breathOsc = this.ctx.createOscillator();
-        const breathGain = this.ctx.createGain();
-        breathOsc.type = 'sine';
-        breathOsc.frequency.setValueAtTime(340 + Math.random() * 90, cursor);
-        breathOsc.frequency.exponentialRampToValueAtTime(240, cursor + dur * 1.2);
-        breathGain.gain.setValueAtTime(0.0001, cursor);
-        breathGain.gain.linearRampToValueAtTime(peak * 0.14, cursor + dur * 0.3);
-        breathGain.gain.exponentialRampToValueAtTime(0.0001, cursor + dur * 1.25);
-        breathOsc.connect(breathGain);
-        breathGain.connect(dest);
-        breathOsc.start(cursor);
-        breathOsc.stop(cursor + dur * 1.3);
-      }
-
-      cursor += dur + 0.06 + Math.random() * 0.08;
-    }
-  }
-
-  private playCricketChirp(): void {
-    if (!this.ctx || !this.ambientGain) return;
-    const now = this.ctx.currentTime;
-    const osc = this.ctx.createOscillator();
-    const gain = this.ctx.createGain();
-    osc.type = 'sine';
-    const baseFreq = 4100 + Math.random() * 750;
-    osc.frequency.setValueAtTime(baseFreq, now);
-    osc.frequency.setValueAtTime(baseFreq + 120, now + 0.04);
-
-    gain.gain.setValueAtTime(0.0001, now);
-    gain.gain.exponentialRampToValueAtTime(0.045, now + 0.015);
-    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.065);
-    gain.gain.exponentialRampToValueAtTime(0.04, now + 0.095);
-    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.14);
-
-    osc.connect(gain);
-    gain.connect(this.ambientGain);
-    osc.start(now);
-    osc.stop(now + 0.16);
-  }
-
-  private playAnkletJingle(intensity: number): void {
-    if (!this.ctx || !this.sumathiPanner) return;
-    const now = this.ctx.currentTime;
-    // Cluster of high metallic bell partials simulating traditional Kerala chilanka / kolusu
-    const freqs = [3420, 4890, 6240, 7910];
-    freqs.forEach((f, idx) => {
-      if (!this.ctx || !this.sumathiPanner) return;
-      const osc = this.ctx.createOscillator();
-      const gain = this.ctx.createGain();
-      osc.type = 'triangle';
-      const offset = idx * 0.014;
-      osc.frequency.setValueAtTime(
-        f * (0.96 + Math.random() * 0.08),
-        now + offset
-      );
-      gain.gain.setValueAtTime(0.0001, now + offset);
-      gain.gain.exponentialRampToValueAtTime(
-        0.16 * intensity,
-        now + offset + 0.012
-      );
-      gain.gain.exponentialRampToValueAtTime(0.0001, now + offset + 0.24);
-      osc.connect(gain);
-      gain.connect(this.sumathiPanner);
-      osc.start(now + offset);
-      osc.stop(now + offset + 0.26);
-    });
-  }
-
-  private playEerieCry(): void {
-    if (!this.ctx || !this.sumathiPanner) return;
-    const now = this.ctx.currentTime;
-    const osc = this.ctx.createOscillator();
-    const lfo = this.ctx.createOscillator();
-    const lfoGain = this.ctx.createGain();
-    const filter = this.ctx.createBiquadFilter();
-    const gain = this.ctx.createGain();
-
-    osc.type = 'sawtooth';
-    osc.frequency.setValueAtTime(510 + Math.random() * 60, now);
-    osc.frequency.exponentialRampToValueAtTime(340, now + 1.5);
-
-    // Trembling sob vibrato
-    lfo.frequency.value = 5.8;
-    lfoGain.gain.value = 18;
-    lfo.connect(lfoGain);
-    lfoGain.connect(osc.frequency);
-
-    // Vocal formant bandpass
-    filter.type = 'bandpass';
-    filter.frequency.setValueAtTime(920, now);
-    filter.frequency.exponentialRampToValueAtTime(620, now + 1.5);
-    filter.Q.value = 5.5;
-
-    gain.gain.setValueAtTime(0.0001, now);
-    gain.gain.linearRampToValueAtTime(0.18, now + 0.35);
-    gain.gain.exponentialRampToValueAtTime(0.0001, now + 1.65);
-
-    osc.connect(filter);
-    filter.connect(gain);
-    gain.connect(this.sumathiPanner);
-
-    osc.start(now);
-    lfo.start(now);
-    osc.stop(now + 1.7);
-    lfo.stop(now + 1.7);
-  }
-
-  private playHeartbeat(strength: number): void {
-    if (!this.ctx || !this.masterGain) return;
-    const now = this.ctx.currentTime;
-    const thump = (startTime: number, peak: number, freq: number) => {
-      if (!this.ctx || !this.masterGain) return;
-      const osc = this.ctx.createOscillator();
-      const gain = this.ctx.createGain();
-      osc.type = 'sine';
-      osc.frequency.setValueAtTime(freq, startTime);
-      osc.frequency.exponentialRampToValueAtTime(34, startTime + 0.12);
-      gain.gain.setValueAtTime(0.0001, startTime);
-      gain.gain.linearRampToValueAtTime(peak, startTime + 0.02);
-      gain.gain.exponentialRampToValueAtTime(0.0001, startTime + 0.16);
-      osc.connect(gain);
-      gain.connect(this.masterGain);
-      osc.start(startTime);
-      osc.stop(startTime + 0.18);
-    };
-    thump(now, 0.36 * strength, 72);
-    thump(now + 0.14, 0.22 * strength, 60);
   }
 
   public playFootstep(onRoad: boolean, sprinting: boolean, crouched: boolean): void {
@@ -1056,8 +680,7 @@ export class SumathiAudioEngine {
 
     const filter = this.ctx.createBiquadFilter();
     filter.type = 'bandpass';
-    const pitchJitter = 0.92 + Math.random() * 0.16;
-    filter.frequency.value = (onRoad ? 640 : 380) * pitchJitter;
+    filter.frequency.value = (onRoad ? 640 : 380) * (0.92 + Math.random() * 0.16);
     filter.Q.value = onRoad ? 1.8 : 1.1;
 
     const gain = this.ctx.createGain();
@@ -1127,32 +750,30 @@ export class SumathiAudioEngine {
     src.start(now, Math.random(), 0.3);
   }
 
-  public playJumpscare(): void {
-    if (!this.ctx || !this.masterGain || this.muted) return;
-    const now = this.ctx.currentTime;
+  public playGameOverVoice(): void {
+    this.setupMp3Players();
+    if (!this.muted && this.gameOverVoiceAudio) {
+      this.gameOverVoiceAudio.volume = 0.95;
+      this.safePlay(this.gameOverVoiceAudio, true);
+    }
+  }
 
-    // Harsh dissonant shriek + sub-bass impact
-    const freqs = [110, 466, 622, 932, 1380];
-    freqs.forEach((f, idx) => {
-      if (!this.ctx || !this.masterGain) return;
-      const osc = this.ctx.createOscillator();
-      const gain = this.ctx.createGain();
-      osc.type = idx === 0 ? 'sine' : 'sawtooth';
-      osc.frequency.setValueAtTime(f, now);
-      osc.frequency.exponentialRampToValueAtTime(f * 0.72, now + 0.75);
-      gain.gain.setValueAtTime(idx === 0 ? 0.45 : 0.16, now);
-      gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.8);
-      osc.connect(gain);
-      gain.connect(this.masterGain);
-      osc.start(now);
-      osc.stop(now + 0.85);
-    });
+  public playJumpscare(): void {
+    this.setupMp3Players();
+    if (!this.muted) {
+      if (this.gameOverVoiceAudio) {
+        this.gameOverVoiceAudio.volume = 0.95;
+        this.safePlay(this.gameOverVoiceAudio, true);
+      } else if (this.jumpscareAudio) {
+        this.jumpscareAudio.volume = 0.95;
+        this.safePlay(this.jumpscareAudio, true);
+      }
+    }
   }
 
   public playLampIgnitionAndDawn(): void {
     if (!this.ctx || !this.masterGain || this.muted) return;
     const now = this.ctx.currentTime;
-    // Warm golden major chord swell
     const chord = [261.63, 329.63, 392.0, 523.25, 659.25];
     chord.forEach((f, idx) => {
       if (!this.ctx || !this.masterGain) return;
@@ -1212,6 +833,53 @@ export class SumathiAudioEngine {
     this.bikeSubOsc.frequency.setTargetAtTime(base * 0.5, now, 0.08);
   }
 
+  public playBikeDodgeWhoosh(): void {
+    if (!this.ctx || !this.masterGain || this.muted) return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const gain = this.ctx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(340, now);
+    osc.frequency.exponentialRampToValueAtTime(620, now + 0.14);
+    osc.frequency.exponentialRampToValueAtTime(480, now + 0.3);
+    gain.gain.setValueAtTime(0.001, now);
+    gain.gain.linearRampToValueAtTime(0.16, now + 0.04);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.34);
+    osc.connect(gain);
+    gain.connect(this.masterGain);
+    osc.start(now);
+    osc.stop(now + 0.36);
+  }
+
+  public playBikeGrazeHit(): void {
+    if (!this.ctx || !this.masterGain || this.muted) return;
+    const now = this.ctx.currentTime;
+
+    const thud = this.ctx.createOscillator();
+    const thudGain = this.ctx.createGain();
+    thud.type = 'sine';
+    thud.frequency.setValueAtTime(135, now);
+    thud.frequency.exponentialRampToValueAtTime(38, now + 0.35);
+    thudGain.gain.setValueAtTime(0.36, now);
+    thudGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.38);
+    thud.connect(thudGain);
+    thudGain.connect(this.masterGain);
+    thud.start(now);
+    thud.stop(now + 0.4);
+
+    const shriek = this.ctx.createOscillator();
+    const shriekGain = this.ctx.createGain();
+    shriek.type = 'sawtooth';
+    shriek.frequency.setValueAtTime(680, now);
+    shriek.frequency.exponentialRampToValueAtTime(310, now + 0.45);
+    shriekGain.gain.setValueAtTime(0.14, now);
+    shriekGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.48);
+    shriek.connect(shriekGain);
+    shriekGain.connect(this.masterGain);
+    shriek.start(now);
+    shriek.stop(now + 0.5);
+  }
+
   public stopBikeEngine(): void {
     try {
       if (this.bikeOsc) {
@@ -1236,25 +904,40 @@ export class SumathiAudioEngine {
   public dispose(): void {
     this.stopBikeEngine();
     this.loopsActive = false;
-    const stopSafe = (node: { stop: () => void } | null) => {
-      if (!node) return;
+    this.gameplayElapsed = 0;
+    [
+      this.windAudio,
+      this.cricketsAudio,
+      this.ankletAudio,
+      this.heartbeatAudio,
+      this.cryWhisperAudio,
+      this.jumpscareAudio,
+      this.gameOverVoiceAudio,
+    ].forEach((el) => {
+      if (!el) return;
+      el.pause();
+      el.src = '';
+    });
+    this.windAudio = null;
+    this.cricketsAudio = null;
+    this.ankletAudio = null;
+    this.heartbeatAudio = null;
+    this.cryWhisperAudio = null;
+    this.jumpscareAudio = null;
+    this.gameOverVoiceAudio = null;
+    this.mp3Initialized = false;
+
+    if (this.droneOsc) {
       try {
-        node.stop();
+        this.droneOsc.stop();
       } catch {
-        // ignore already-stopped nodes
+        // Ignore already-stopped oscillator
       }
-    };
-    stopSafe(this.windSrc);
-    stopSafe(this.hauntingWindSrc);
-    stopSafe(this.hauntingMoanOsc);
-    stopSafe(this.hauntingMoanLfo);
-    stopSafe(this.whisperBedSrc);
-    stopSafe(this.whisperBreathLfo);
-    stopSafe(this.droneOsc);
+    }
     try {
       if (this.ctx) void this.ctx.close();
     } catch {
-      // ignore
+      // Ignore close error
     }
     this.ctx = null;
     this.unlocked = false;

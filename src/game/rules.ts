@@ -932,5 +932,238 @@ export function computeVehicleGroundingTransform(
   };
 }
 
+export const BIKE_MAX_STABILITY = 3;
+export const BIKE_ROAD_MAX_LATERAL = 3.05;
+
+export interface BikeAmbushWave {
+  id: number;
+  meter: number;
+  baseLateral: number;
+  swayAmp: number;
+  swaySpeed: number;
+}
+
+/**
+ * Five well-paced Sumathi road ambush waves along the 950m foggy escape ride.
+ * Each wave leaves a wide, clear dodge lane so players can smoothly swerve past her.
+ */
+export const BIKE_AMBUSH_WAVES: readonly BikeAmbushWave[] = [
+  { id: 0, meter: 155, baseLateral: -1.45, swayAmp: 0.45, swaySpeed: 1.05 },
+  { id: 1, meter: 325, baseLateral: 1.45, swayAmp: 0.48, swaySpeed: 1.2 },
+  { id: 2, meter: 495, baseLateral: -0.25, swayAmp: 0.62, swaySpeed: 1.25 },
+  { id: 3, meter: 655, baseLateral: 1.38, swayAmp: 0.52, swaySpeed: 1.35 },
+  { id: 4, meter: 825, baseLateral: -1.35, swayAmp: 0.52, swaySpeed: 1.4 },
+];
+
+export interface BikePhysicsInput {
+  dt: number;
+  meter: number;
+  lateral: number;
+  lateralVel: number;
+  speed: number;
+  leanAngle: number;
+  steerInput: number; // -1 left .. +1 right
+  throttleInput: number; // -1 brake .. 0 cruise .. +1 throttle
+  boostActive: boolean;
+  roadCurveCross: number;
+  stumbleTimer: number;
+}
+
+export interface BikePhysicsOutput {
+  meter: number;
+  lateral: number;
+  lateralVel: number;
+  speed: number;
+  leanAngle: number;
+  steerYaw: number;
+  speedKmh: number;
+}
+
+/**
+ * Pure, smooth road-following motorcycle physics for manual steering & Sumathi dodging.
+ * Automatically cruises smoothly even if the player focuses purely on left/right dodging,
+ * accelerates with W/Up, boosts with Shift/Space, and brakes cleanly with S/Down.
+ */
+export function stepBikeEscapePhysics(
+  input: BikePhysicsInput
+): BikePhysicsOutput {
+  const dt = Math.max(0.001, Math.min(0.05, Number.isFinite(input.dt) ? input.dt : 0.016));
+  const steer = Math.max(-1, Math.min(1, Number.isFinite(input.steerInput) ? input.steerInput : 0));
+  const throttle = Math.max(-1, Math.min(1, Number.isFinite(input.throttleInput) ? input.throttleInput : 0));
+
+  let targetSpeed: number;
+  if (input.stumbleTimer > 0) {
+    targetSpeed = 13.5;
+  } else if (throttle < -0.1) {
+    targetSpeed = 11.5;
+  } else if (input.boostActive) {
+    targetSpeed = 38.5;
+  } else if (throttle > 0.1) {
+    targetSpeed = 30.5;
+  } else {
+    // Comfortable automatic forward cruise so dodging with A/D or Left/Right feels effortless
+    targetSpeed = 22.0;
+  }
+
+  const speedAccel = targetSpeed > input.speed ? 2.4 : 4.2;
+  const speed = input.speed + (targetSpeed - input.speed) * (1 - Math.exp(-speedAccel * dt));
+  const meter = input.meter + speed * dt;
+
+  // Responsive lateral swerve with smooth damping and safe road clamping
+  const targetLatVel = steer * 6.9;
+  const lateralVel =
+    input.lateralVel + (targetLatVel - input.lateralVel) * (1 - Math.exp(-10.5 * dt));
+
+  let lateral = input.lateral + lateralVel * dt;
+  let clampedLatVel = lateralVel;
+  if (lateral > BIKE_ROAD_MAX_LATERAL) {
+    lateral = BIKE_ROAD_MAX_LATERAL;
+    clampedLatVel = Math.min(0, clampedLatVel);
+  } else if (lateral < -BIKE_ROAD_MAX_LATERAL) {
+    lateral = -BIKE_ROAD_MAX_LATERAL;
+    clampedLatVel = Math.max(0, clampedLatVel);
+  }
+
+  // Smooth motorcycle bank/lean combining manual steering and road bend curvature
+  const targetLean = Math.max(
+    -0.42,
+    Math.min(0.42, -steer * 0.32 - input.roadCurveCross * 3.8)
+  );
+  const leanAngle =
+    input.leanAngle + (targetLean - input.leanAngle) * (1 - Math.exp(-7.5 * dt));
+
+  // Nose yaw angle turns cleanly into the player's swerve direction
+  const steerYaw = Math.max(-0.28, Math.min(0.28, -clampedLatVel * 0.038));
+
+  return {
+    meter,
+    lateral,
+    lateralVel: clampedLatVel,
+    speed,
+    leanAngle,
+    steerYaw,
+    speedKmh: Math.round(speed * 2.65),
+  };
+}
+
+export interface BikeAmbushEvalInput {
+  bikeMeter: number;
+  bikeLateral: number;
+  elapsed: number;
+  resolvedIds: readonly number[];
+  invulnTimer: number;
+}
+
+export interface BikeAmbushEvalOutput {
+  activeWaveId: number | null;
+  sumathiMeter: number;
+  sumathiLateral: number;
+  distanceAhead: number;
+  dodgeHint: 'left' | 'right' | null;
+  dangerLevel: number;
+  outcome: 'none' | 'dodged' | 'hit';
+  resolvedWaveId: number | null;
+}
+
+/**
+ * Evaluates Sumathi's road ambush position, optimal dodge direction cue,
+ * clean dodge detection, and collision hit checks during the interactive bike escape.
+ */
+export function evaluateBikeAmbushEncounter(
+  input: BikeAmbushEvalInput
+): BikeAmbushEvalOutput {
+  let targetWave: BikeAmbushWave | null = null;
+
+  for (let i = 0; i < BIKE_AMBUSH_WAVES.length; i++) {
+    const wave = BIKE_AMBUSH_WAVES[i];
+    if (input.resolvedIds.includes(wave.id)) continue;
+    // Focus on the first unresolved wave that is either ahead or just being passed
+    if (wave.meter >= input.bikeMeter - 14) {
+      targetWave = wave;
+      break;
+    }
+  }
+
+  if (!targetWave) {
+    return {
+      activeWaveId: null,
+      sumathiMeter: 0,
+      sumathiLateral: 0,
+      distanceAhead: 999,
+      dodgeHint: null,
+      dangerLevel: 0.12,
+      outcome: 'none',
+      resolvedWaveId: null,
+    };
+  }
+
+  const rawLat =
+    targetWave.baseLateral +
+    Math.sin(input.elapsed * targetWave.swaySpeed + targetWave.id * 1.7) *
+      targetWave.swayAmp;
+  const sumathiLateral = Math.max(-2.15, Math.min(2.15, rawLat));
+  const distanceAhead = targetWave.meter - input.bikeMeter;
+
+  // Visible in the foggy road ahead within 95m until 12m behind
+  const visible = distanceAhead <= 95 && distanceAhead >= -12;
+  const activeWaveId = visible ? targetWave.id : null;
+
+  // Recommend steering toward the wider open lane while approaching
+  let dodgeHint: 'left' | 'right' | null = null;
+  if (distanceAhead <= 78 && distanceAhead >= 2.2) {
+    dodgeHint = sumathiLateral >= 0 ? 'left' : 'right';
+  }
+
+  // Smooth proximity danger level for horror audio & visual feedback
+  const dangerLevel =
+    distanceAhead <= 75 && distanceAhead >= -6
+      ? Math.max(0.18, Math.min(0.95, 1 - Math.abs(distanceAhead) / 78))
+      : 0.14;
+
+  // Collision check when right alongside Sumathi (forgiving hitbox so swerves feel crisp & fair)
+  if (
+    input.invulnTimer <= 0 &&
+    Math.abs(distanceAhead) <= 2.35 &&
+    Math.abs(input.bikeLateral - sumathiLateral) <= 1.2
+  ) {
+    return {
+      activeWaveId,
+      sumathiMeter: targetWave.meter,
+      sumathiLateral,
+      distanceAhead,
+      dodgeHint: null,
+      dangerLevel: 0.98,
+      outcome: 'hit',
+      resolvedWaveId: targetWave.id,
+    };
+  }
+
+  // Clean dodge once motorcycle clears past Sumathi's position safely
+  if (distanceAhead < -2.4) {
+    return {
+      activeWaveId,
+      sumathiMeter: targetWave.meter,
+      sumathiLateral,
+      distanceAhead,
+      dodgeHint: null,
+      dangerLevel: 0.2,
+      outcome: 'dodged',
+      resolvedWaveId: targetWave.id,
+    };
+  }
+
+  return {
+    activeWaveId,
+    sumathiMeter: targetWave.meter,
+    sumathiLateral,
+    distanceAhead,
+    dodgeHint,
+    dangerLevel,
+    outcome: 'none',
+    resolvedWaveId: null,
+  };
+}
+
+
 
 

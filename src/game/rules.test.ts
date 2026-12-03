@@ -9,6 +9,8 @@ import {
   roadToWorld,
 } from './roadCurve';
 import {
+  BIKE_AMBUSH_WAVES,
+  BIKE_ROAD_MAX_LATERAL,
   canLightStoneLamp,
   canRepairBike,
   collectSpareBattery,
@@ -17,11 +19,13 @@ import {
   computeVehicleGroundingTransform,
   computeVirtualJoystickVector,
   countClues,
+  evaluateBikeAmbushEncounter,
   evaluateIllusionTrap,
   evaluateLandmarkJournalTriggers,
   evaluateSumathiBehavior,
   isStandardEscapeReached,
   JOURNAL_CATALOG,
+  stepBikeEscapePhysics,
   updateBatteryAndFlicker,
   updateFearMeter,
   updateStamina,
@@ -566,5 +570,127 @@ test('vehicle grounding transform scales motorcycle GLB to realistic length, ali
   assert.equal(fallback.scale, 1);
   assert.equal(fallback.offsetY, 0);
 });
+
+test('interactive bike escape physics steers smoothly across road width, clamps safely, and scales speed with throttle/boost/brake', () => {
+  // Steering right increases lateral position, banks lean negative, and turns nose yaw
+  let state = {
+    meter: 20,
+    lateral: 0,
+    lateralVel: 0,
+    speed: 20,
+    leanAngle: 0,
+  };
+  for (let i = 0; i < 20; i++) {
+    const next = stepBikeEscapePhysics({
+      dt: 0.03,
+      ...state,
+      steerInput: 1,
+      throttleInput: 1,
+      boostActive: false,
+      roadCurveCross: 0,
+      stumbleTimer: 0,
+    });
+    state = next;
+  }
+  assert.ok(state.lateral > 1.5, 'Steering right should swerve bike cleanly into right lane');
+  assert.ok(state.lateral <= BIKE_ROAD_MAX_LATERAL, 'Lateral offset must clamp within road width');
+  assert.ok(state.speed > 24, 'Holding throttle should accelerate bike above cruise speed');
+  assert.ok(state.leanAngle < -0.15, 'Steering right should lean motorcycle smoothly');
+
+  // Braking slows bike down smoothly while boost accelerates faster
+  const braked = stepBikeEscapePhysics({
+    dt: 0.05,
+    ...state,
+    steerInput: 0,
+    throttleInput: -1,
+    boostActive: false,
+    roadCurveCross: 0,
+    stumbleTimer: 0,
+  });
+  const boosted = stepBikeEscapePhysics({
+    dt: 0.05,
+    ...state,
+    steerInput: 0,
+    throttleInput: 1,
+    boostActive: true,
+    roadCurveCross: 0,
+    stumbleTimer: 0,
+  });
+  assert.ok(braked.speed < state.speed, 'Brake input must reduce bike speed');
+  assert.ok(boosted.speed > state.speed, 'Boost input must accelerate bike speed');
+
+  // Extreme left steering never leaves the tar road corridor
+  let leftLat = 0;
+  let leftVel = 0;
+  for (let i = 0; i < 60; i++) {
+    const res = stepBikeEscapePhysics({
+      dt: 0.04,
+      meter: 50,
+      lateral: leftLat,
+      lateralVel: leftVel,
+      speed: 22,
+      leanAngle: 0,
+      steerInput: -1,
+      throttleInput: 0,
+      boostActive: false,
+      roadCurveCross: 0,
+      stumbleTimer: 0,
+    });
+    leftLat = res.lateral;
+    leftVel = res.lateralVel;
+  }
+  assert.equal(leftLat, -BIKE_ROAD_MAX_LATERAL);
+});
+
+test('bike ambush evaluator provides clear dodge direction, registers clean dodges, and detects head-on hits', () => {
+  const firstWave = BIKE_AMBUSH_WAVES[0]; // meter 155, baseLateral -1.45 (left side)
+
+  // Approaching wave 0 (on left side of road) should guide player to dodge RIGHT
+  const approaching = evaluateBikeAmbushEncounter({
+    bikeMeter: firstWave.meter - 40,
+    bikeLateral: 0,
+    elapsed: 0,
+    resolvedIds: [],
+    invulnTimer: 0,
+  });
+  assert.equal(approaching.activeWaveId, firstWave.id);
+  assert.equal(approaching.dodgeHint, 'right');
+  assert.equal(approaching.outcome, 'none');
+  assert.ok(approaching.dangerLevel > 0.35);
+
+  // Passing right alongside Sumathi in the SAME lane registers a hit
+  const hit = evaluateBikeAmbushEncounter({
+    bikeMeter: firstWave.meter,
+    bikeLateral: approaching.sumathiLateral,
+    elapsed: 0,
+    resolvedIds: [],
+    invulnTimer: 0,
+  });
+  assert.equal(hit.outcome, 'hit');
+  assert.equal(hit.resolvedWaveId, firstWave.id);
+
+  // Swerving cleanly into the opposite lane and clearing her meter registers a clean dodge
+  const dodged = evaluateBikeAmbushEncounter({
+    bikeMeter: firstWave.meter + 3.0,
+    bikeLateral: 2.1,
+    elapsed: 0,
+    resolvedIds: [],
+    invulnTimer: 0,
+  });
+  assert.equal(dodged.outcome, 'dodged');
+  assert.equal(dodged.resolvedWaveId, firstWave.id);
+
+  // Once resolved, evaluator advances cleanly to the next wave
+  const nextWave = evaluateBikeAmbushEncounter({
+    bikeMeter: BIKE_AMBUSH_WAVES[1].meter - 35,
+    bikeLateral: 0,
+    elapsed: 0,
+    resolvedIds: [firstWave.id],
+    invulnTimer: 0,
+  });
+  assert.equal(nextWave.activeWaveId, BIKE_AMBUSH_WAVES[1].id);
+  assert.equal(nextWave.dodgeHint, 'left'); // Wave 1 is on right side -> dodge left
+});
+
 
 

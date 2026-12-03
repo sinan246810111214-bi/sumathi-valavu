@@ -3,14 +3,14 @@ export type GamePhase =
   | 'playing'
   | 'paused'
   | 'jumpscare'
-  | 'cinematic_bike'
+  | 'riding_bike'
   | 'cinematic_dawn'
   | 'gameover'
   | 'victory';
 
 export type EndingType = 'standard' | 'bike' | 'secret';
 
-export type DeathReason = 'sumathi' | 'darkness' | 'illusion';
+export type DeathReason = 'sumathi' | 'darkness' | 'illusion' | 'bike_crash';
 
 export type InventoryItemId =
   | 'clue_newspaper'
@@ -77,6 +77,8 @@ export interface RunStats {
   cluesCollected: number;
   itemsCollected: number;
   timesHidden: number;
+  bikeDodges?: number;
+  wasRidingBike?: boolean;
   ending?: EndingType;
   deathReason?: DeathReason;
 }
@@ -106,6 +108,12 @@ export interface HudSnapshot {
   toastMessage: string | null;
   activeClue: ClueLore | null;
   bikeSpeedKmh: number;
+  bikeStability: number;
+  bikeMaxStability: number;
+  bikeDodges: number;
+  bikeTotalAmbushes: number;
+  bikeDodgeHint: 'left' | 'right' | null;
+  bikeBoostActive: boolean;
   muted: boolean;
   stats: RunStats;
 }
