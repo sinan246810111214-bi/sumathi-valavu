@@ -948,6 +948,219 @@ export class SumathiAudioEngine {
     }
   }
 
+  /**
+   * Layered pistol/revolver crack + sub-bass blast + 3 staggered forest valley echoes.
+   */
+  public playGunshotWithEcho(): void {
+    if (!this.ctx || !this.masterGain || this.muted) return;
+    const now = this.ctx.currentTime;
+
+    // 1. Primary low-end muzzle punch
+    const punch = this.ctx.createOscillator();
+    const punchGain = this.ctx.createGain();
+    punch.type = 'triangle';
+    punch.frequency.setValueAtTime(195, now);
+    punch.frequency.exponentialRampToValueAtTime(34, now + 0.19);
+    punchGain.gain.setValueAtTime(0.75, now);
+    punchGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.24);
+    punch.connect(punchGain);
+    punchGain.connect(this.masterGain);
+    punch.start(now);
+    punch.stop(now + 0.26);
+
+    // 2. Sharp muzzle crack + 3 rolling Kerala forest valley echoes
+    if (this.noiseBuffer) {
+      const echoes = [
+        { delay: 0, gain: 0.72, cutoff: 3400, dur: 0.24 },
+        { delay: 0.28, gain: 0.3, cutoff: 1450, dur: 0.34 },
+        { delay: 0.64, gain: 0.17, cutoff: 880, dur: 0.44 },
+        { delay: 1.08, gain: 0.085, cutoff: 540, dur: 0.56 },
+      ];
+      for (const e of echoes) {
+        const src = this.ctx.createBufferSource();
+        src.buffer = this.noiseBuffer;
+        const lp = this.ctx.createBiquadFilter();
+        lp.type = 'lowpass';
+        lp.frequency.setValueAtTime(e.cutoff, now + e.delay);
+        lp.frequency.exponentialRampToValueAtTime(
+          Math.max(180, e.cutoff * 0.28),
+          now + e.delay + e.dur
+        );
+        const g = this.ctx.createGain();
+        g.gain.setValueAtTime(0.0001, now + e.delay);
+        g.gain.linearRampToValueAtTime(e.gain, now + e.delay + 0.009);
+        g.gain.exponentialRampToValueAtTime(0.0001, now + e.delay + e.dur);
+        src.connect(lp);
+        lp.connect(g);
+        g.connect(this.masterGain);
+        src.start(now + e.delay, Math.random() * 0.6, e.dur + 0.04);
+      }
+    }
+  }
+
+  /**
+   * Dry empty-chamber metallic hammer click when firing with 0 loaded bullets.
+   */
+  public playDryFireClick(): void {
+    if (!this.ctx || !this.masterGain || this.muted) return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const gain = this.ctx.createGain();
+    osc.type = 'square';
+    osc.frequency.setValueAtTime(2200, now);
+    osc.frequency.exponentialRampToValueAtTime(760, now + 0.022);
+    gain.gain.setValueAtTime(0.18, now);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.032);
+    osc.connect(gain);
+    gain.connect(this.masterGain);
+    osc.start(now);
+    osc.stop(now + 0.04);
+  }
+
+  /**
+   * 3-stage metallic reload sequence: breech open -> brass shell clinks -> lock snap.
+   */
+  public playGunReload(): void {
+    if (!this.ctx || !this.masterGain || this.muted) return;
+    const now = this.ctx.currentTime;
+    const clicks = [
+      { t: 0.0, f0: 1120, f1: 680, dur: 0.055, vol: 0.16, type: 'triangle' as OscillatorType },
+      { t: 0.24, f0: 2150, f1: 1680, dur: 0.065, vol: 0.14, type: 'sine' as OscillatorType },
+      { t: 0.44, f0: 2380, f1: 1840, dur: 0.065, vol: 0.14, type: 'sine' as OscillatorType },
+      { t: 0.72, f0: 1580, f1: 420, dur: 0.085, vol: 0.24, type: 'square' as OscillatorType },
+    ];
+    for (const c of clicks) {
+      const osc = this.ctx.createOscillator();
+      const gain = this.ctx.createGain();
+      osc.type = c.type;
+      osc.frequency.setValueAtTime(c.f0, now + c.t);
+      osc.frequency.exponentialRampToValueAtTime(c.f1, now + c.t + c.dur);
+      gain.gain.setValueAtTime(0.0001, now + c.t);
+      gain.gain.linearRampToValueAtTime(c.vol, now + c.t + 0.008);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + c.t + c.dur);
+      osc.connect(gain);
+      gain.connect(this.masterGain);
+      osc.start(now + c.t);
+      osc.stop(now + c.t + c.dur + 0.015);
+    }
+  }
+
+  /**
+   * Crisp brass cartridge clink when collecting 2-bullet pickups or the vintage gun.
+   */
+  public playBulletPickup(): void {
+    if (!this.ctx || !this.masterGain || this.muted) return;
+    const now = this.ctx.currentTime;
+    const tones = [
+      { t: 0, f: 1860, dur: 0.14, vol: 0.15 },
+      { t: 0.065, f: 2480, dur: 0.18, vol: 0.16 },
+      { t: 0.13, f: 1480, dur: 0.16, vol: 0.12 },
+    ];
+    for (const tn of tones) {
+      const osc = this.ctx.createOscillator();
+      const gain = this.ctx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(tn.f, now + tn.t);
+      osc.frequency.exponentialRampToValueAtTime(tn.f * 0.88, now + tn.t + tn.dur);
+      gain.gain.setValueAtTime(0.0001, now + tn.t);
+      gain.gain.linearRampToValueAtTime(tn.vol, now + tn.t + 0.008);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + tn.t + tn.dur);
+      osc.connect(gain);
+      gain.connect(this.masterGain);
+      osc.start(now + tn.t);
+      osc.stop(now + tn.t + tn.dur + 0.02);
+    }
+  }
+
+  /**
+   * Subtle unsettling horror swell + heavy heartbeat double-thump when shining the
+   * flashlight onto the abandoned haunted wooden corpse cart near the end of the road.
+   */
+  public playCorpseCartStinger(): void {
+    if (!this.ctx || !this.masterGain || this.muted) return;
+    const now = this.ctx.currentTime;
+
+    // Deep double heartbeat thump
+    for (const offset of [0, 0.24]) {
+      const thump = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      thump.type = 'sine';
+      thump.frequency.setValueAtTime(76, now + offset);
+      thump.frequency.exponentialRampToValueAtTime(34, now + offset + 0.18);
+      g.gain.setValueAtTime(0.001, now + offset);
+      g.gain.linearRampToValueAtTime(0.36, now + offset + 0.025);
+      g.gain.exponentialRampToValueAtTime(0.0001, now + offset + 0.22);
+      thump.connect(g);
+      g.connect(this.masterGain);
+      thump.start(now + offset);
+      thump.stop(now + offset + 0.24);
+    }
+
+    // Dissonant eerie bowed tension swell
+    for (const freq of [146.83, 155.56]) {
+      const osc = this.ctx.createOscillator();
+      const lp = this.ctx.createBiquadFilter();
+      const g = this.ctx.createGain();
+      osc.type = 'sawtooth';
+      osc.frequency.setValueAtTime(freq, now);
+      lp.type = 'lowpass';
+      lp.frequency.value = 460;
+      g.gain.setValueAtTime(0.0001, now);
+      g.gain.linearRampToValueAtTime(0.085, now + 0.45);
+      g.gain.exponentialRampToValueAtTime(0.0001, now + 1.65);
+      osc.connect(lp);
+      lp.connect(g);
+      g.connect(this.masterGain);
+      osc.start(now);
+      osc.stop(now + 1.7);
+    }
+  }
+
+  /**
+   * Supernatural wind-snap dodge whoosh when Sumathi evades an open frontal shot and lunges.
+   */
+  public playSumathiDodgeWhoosh(): void {
+    if (!this.ctx || !this.masterGain || this.muted) return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const g = this.ctx.createGain();
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(220, now);
+    osc.frequency.exponentialRampToValueAtTime(1180, now + 0.14);
+    osc.frequency.exponentialRampToValueAtTime(160, now + 0.36);
+    g.gain.setValueAtTime(0.001, now);
+    g.gain.linearRampToValueAtTime(0.28, now + 0.04);
+    g.gain.exponentialRampToValueAtTime(0.0001, now + 0.38);
+    osc.connect(g);
+    g.connect(this.masterGain);
+    osc.start(now);
+    osc.stop(now + 0.4);
+  }
+
+  /**
+   * Banishment shriek fading into peaceful release when defeated from stealth cover.
+   */
+  public playSumathiBanishCry(): void {
+    if (!this.ctx || !this.masterGain || this.muted) return;
+    const now = this.ctx.currentTime;
+    const freqs = [780, 520, 392];
+    freqs.forEach((f, i) => {
+      if (!this.ctx || !this.masterGain) return;
+      const osc = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      osc.type = i === 0 ? 'sawtooth' : 'sine';
+      osc.frequency.setValueAtTime(f, now + i * 0.08);
+      osc.frequency.exponentialRampToValueAtTime(f * 0.42, now + 1.4);
+      g.gain.setValueAtTime(0.0001, now + i * 0.08);
+      g.gain.linearRampToValueAtTime(i === 0 ? 0.16 : 0.12, now + i * 0.08 + 0.07);
+      g.gain.exponentialRampToValueAtTime(0.0001, now + 1.5);
+      osc.connect(g);
+      g.connect(this.masterGain);
+      osc.start(now + i * 0.08);
+      osc.stop(now + 1.55);
+    });
+  }
+
   public stopBikeEngine(): void {
     try {
       if (this.bikeOsc) {

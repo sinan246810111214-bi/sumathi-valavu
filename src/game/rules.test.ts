@@ -19,18 +19,25 @@ import {
   computeCameraBobAndSway,
   computeCharacterGroundingTransform,
   computeFearVignetteParams,
+  computeGunAimFocus,
   computeMonsoonWeatherParams,
+  computeReloadAmmo,
   computeVehicleGroundingTransform,
   computeVirtualJoystickVector,
   countClues,
   evaluateBikeAmbushEncounter,
   evaluateBikeBatEncounter,
+  evaluateCorpseCartFlashlightTension,
   evaluateIllusionTrap,
   evaluateLandmarkJournalTriggers,
+  evaluateStealthGunshot,
   evaluateSumathiBehavior,
+  GUN_MAGAZINE_CAPACITY,
   isStandardEscapeReached,
   JOURNAL_CATALOG,
+  resolveOrientedBoxCollision2D,
   stepBikeEscapePhysics,
+  TOTAL_SCAVENGE_BULLETS,
   updateBatteryAndFlicker,
   updateFearMeter,
   updateStamina,
@@ -969,3 +976,195 @@ test('dynamic Kerala monsoon weather & fog intensifies smoothly when Sumathi is 
   assert.equal(dawn.mistBackOpacity, 0);
 });
 
+test('oriented bounding box collision blocks player and Sumathi from walking through angled abandoned car', () => {
+  const carBox = {
+    centerX: 10,
+    centerZ: -320,
+    yaw: 0.42, // angled along the bend
+    halfX: 0.95,
+    halfZ: 2.18,
+  };
+  const agentRadius = 0.45;
+
+  // Far outside the car: untouched
+  const outside = resolveOrientedBoxCollision2D(15, -320, agentRadius, carBox);
+  assert.equal(outside.collided, false);
+  assert.equal(outside.x, 15);
+  assert.equal(outside.z, -320);
+
+  // Inside the car chassis: pushed cleanly outside the expanded OBB
+  const inside = resolveOrientedBoxCollision2D(10.3, -319.8, agentRadius, carBox);
+  assert.equal(inside.collided, true);
+
+  // Verify the resolved position is now strictly outside (or on the boundary of) the OBB
+  const recheck = resolveOrientedBoxCollision2D(inside.x, inside.z, agentRadius - 1e-4, carBox);
+  assert.equal(recheck.collided, false);
+
+  // Walking straight into the rotated front bumper pushes agent back without tunneling
+  const cosY = Math.cos(carBox.yaw);
+  const sinY = Math.sin(carBox.yaw);
+  const bumperX = carBox.centerX + 2.3 * sinY;
+  const bumperZ = carBox.centerZ + 2.3 * cosY;
+  const bumperHit = resolveOrientedBoxCollision2D(bumperX, bumperZ, agentRadius, carBox);
+  assert.equal(bumperHit.collided, true);
+  const distFromCenter = Math.hypot(bumperHit.x - carBox.centerX, bumperHit.z - carBox.centerZ);
+  assert.ok(distFromCenter >= carBox.halfZ + agentRadius - 1e-4);
+});
+
+test('6-bullet manual reload moves rounds cleanly from reserve into chamber (e.g. 0/6 -> 2/4)', () => {
+  assert.equal(GUN_MAGAZINE_CAPACITY, 2);
+  assert.equal(TOTAL_SCAVENGE_BULLETS, 6);
+
+  // Full 6 scavenged bullets in reserve, 0 loaded -> reloads to 2 / 4
+  const r1 = computeReloadAmmo(0, 6);
+  assert.equal(r1.reloaded, true);
+  assert.equal(r1.loaded, 2);
+  assert.equal(r1.reserve, 4);
+  assert.equal(r1.loadedCount, 2);
+
+  // Already full magazine refuses reload
+  const rFull = computeReloadAmmo(2, 4);
+  assert.equal(rFull.reloaded, false);
+  assert.equal(rFull.loaded, 2);
+  assert.equal(rFull.reserve, 4);
+
+  // Partial reload (1 loaded, 1 left in reserve -> 2 / 0)
+  const rPartial = computeReloadAmmo(1, 1);
+  assert.equal(rPartial.reloaded, true);
+  assert.equal(rPartial.loaded, 2);
+  assert.equal(rPartial.reserve, 0);
+  assert.equal(rPartial.loadedCount, 1);
+
+  // Empty reserve cannot reload
+  const rEmpty = computeReloadAmmo(0, 0);
+  assert.equal(rEmpty.reloaded, false);
+  assert.equal(rEmpty.loaded, 0);
+});
+
+test('focus aim reticle narrows steadily when hiding/crouched and widens when standing or sprinting', () => {
+  const sprinting = computeGunAimFocus({
+    isHiding: false,
+    isCrouching: false,
+    isMoving: true,
+    isSprinting: true,
+    recoilAmount: 0,
+  });
+  const standing = computeGunAimFocus({
+    isHiding: false,
+    isCrouching: false,
+    isMoving: false,
+    isSprinting: false,
+    recoilAmount: 0,
+  });
+  const hiding = computeGunAimFocus({
+    isHiding: true,
+    isCrouching: true,
+    isMoving: false,
+    isSprinting: false,
+    recoilAmount: 0,
+  });
+
+  assert.equal(sprinting.isStealthSteady, false);
+  assert.equal(standing.isStealthSteady, false);
+  assert.equal(hiding.isStealthSteady, true);
+  assert.ok(hiding.spreadPx < standing.spreadPx);
+  assert.ok(standing.spreadPx < sprinting.spreadPx);
+  assert.ok(hiding.focusRatio > 0.9);
+});
+
+test('stealth shooting banishes Sumathi in 1 headshot or 2 body hits from cover, while open frontal shot triggers dodge-lunge', () => {
+  // Open frontal shot (not hiding/crouched) -> Sumathi dodges & lunges immediately
+  const openShot = evaluateStealthGunshot({
+    isHiding: false,
+    isCrouching: false,
+    hitZone: 'head',
+    sumathiVisible: true,
+    sumathiDistWorld: 14,
+    currentHitsOnSumathi: 0,
+    sumathiBanished: false,
+  });
+  assert.equal(openShot.outcome, 'open_shot_dodge_catch');
+  assert.equal(openShot.triggersOpenLungeCatch, true);
+  assert.equal(openShot.banished, false);
+
+  // Stealth headshot from hiding -> instant 1-bullet banishment!
+  const stealthHead = evaluateStealthGunshot({
+    isHiding: true,
+    isCrouching: true,
+    hitZone: 'head',
+    sumathiVisible: true,
+    sumathiDistWorld: 12,
+    currentHitsOnSumathi: 0,
+    sumathiBanished: false,
+  });
+  assert.equal(stealthHead.outcome, 'banished_headshot');
+  assert.equal(stealthHead.banished, true);
+  assert.equal(stealthHead.triggersOpenLungeCatch, false);
+
+  // Stealth body shot 1 -> staggers & alerts echo; body shot 2 -> banishes!
+  const body1 = evaluateStealthGunshot({
+    isHiding: false,
+    isCrouching: true,
+    hitZone: 'body',
+    sumathiVisible: true,
+    sumathiDistWorld: 16,
+    currentHitsOnSumathi: 0,
+    sumathiBanished: false,
+  });
+  assert.equal(body1.outcome, 'stagger_body');
+  assert.equal(body1.nextHitsOnSumathi, 1);
+  assert.equal(body1.alertsEcho, true);
+  assert.equal(body1.banished, false);
+
+  const body2 = evaluateStealthGunshot({
+    isHiding: true,
+    isCrouching: true,
+    hitZone: 'body',
+    sumathiVisible: true,
+    sumathiDistWorld: 10,
+    currentHitsOnSumathi: body1.nextHitsOnSumathi,
+    sumathiBanished: false,
+  });
+  assert.equal(body2.outcome, 'banished_body');
+  assert.equal(body2.banished, true);
+
+  // Miss from cover alerts Sumathi to last firing spot
+  const miss = evaluateStealthGunshot({
+    isHiding: true,
+    isCrouching: true,
+    hitZone: 'miss' as 'none',
+    sumathiVisible: true,
+    sumathiDistWorld: 20,
+    currentHitsOnSumathi: 0,
+    sumathiBanished: false,
+  });
+  assert.equal(miss.outcome, 'missed_echo_alert');
+  assert.equal(miss.alertsEcho, true);
+});
+
+test('shining flashlight onto haunted wooden corpse cart triggers subtle tension pulse within range', () => {
+  const off = evaluateCorpseCartFlashlightTension({
+    flashlightOn: false,
+    distanceWorld: 8,
+    lookDotCart: 0.98,
+    cooldownRemaining: 0,
+  });
+  assert.equal(off.trigger, false);
+
+  const lookingAway = evaluateCorpseCartFlashlightTension({
+    flashlightOn: true,
+    distanceWorld: 8,
+    lookDotCart: 0.4,
+    cooldownRemaining: 0,
+  });
+  assert.equal(lookingAway.trigger, false);
+
+  const spotted = evaluateCorpseCartFlashlightTension({
+    flashlightOn: true,
+    distanceWorld: 9,
+    lookDotCart: 0.95,
+    cooldownRemaining: 0,
+  });
+  assert.equal(spotted.trigger, true);
+  assert.ok(spotted.fearPulse >= 10);
+});

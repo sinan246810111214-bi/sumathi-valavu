@@ -16,7 +16,8 @@ export type DeathReason =
   | 'darkness'
   | 'illusion'
   | 'bike_crash'
-  | 'bat_crash';
+  | 'bat_crash'
+  | 'open_shot_lunge';
 
 export type InventoryItemId =
   | 'clue_newspaper'
@@ -32,7 +33,9 @@ export type InteractableKind =
   | 'battery'
   | 'hide'
   | 'bike'
-  | 'stone_lamp';
+  | 'stone_lamp'
+  | 'gun'
+  | 'ammo';
 
 export interface ClueLore {
   id: 'clue_newspaper' | 'clue_diary' | 'clue_locket';
@@ -108,6 +111,17 @@ export interface HudSnapshot {
   isPointerLocked: boolean;
   sumathiMode: SumathiMode;
   sumathiDistance: number; // world units (999 when dormant/banished)
+  hasGun: boolean;
+  gunEquipped: boolean;
+  ammoLoaded: number;
+  ammoReserve: number;
+  ammoMagCapacity: number;
+  gunReloading: boolean;
+  aimFocus: number; // 0..1 (higher = steadier aim from cover/crouch)
+  aimSpreadPx: number; // reticle spread radius in px
+  aimTargetZone: 'none' | 'body' | 'head';
+  sumathiHitsTaken: number;
+  sumathiBanishedByGun: boolean;
   inventory: InventoryItemId[];
   inventoryOpen: boolean;
   journalEntries: JournalEntryId[];

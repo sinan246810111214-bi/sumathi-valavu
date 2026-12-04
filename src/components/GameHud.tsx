@@ -3,6 +3,7 @@ import {
   Backpack,
   ChevronLeft,
   ChevronRight,
+  Crosshair,
   Flashlight,
   FlashlightOff,
   Gamepad2,
@@ -12,6 +13,7 @@ import {
   Minimize2,
   Pause,
   RotateCcw,
+  RotateCw,
   Shield,
   Volume2,
   VolumeX,
@@ -39,6 +41,9 @@ interface GameHudProps {
   onInspectClue: (id: ClueLore['id']) => void;
   onLockPointer: () => void;
   onInteract: () => void;
+  onReloadGun: () => void;
+  onFireGun: () => void;
+  onToggleGunEquip: () => void;
 }
 
 const INVENTORY_ORDER: InventoryItemId[] = [
@@ -123,6 +128,8 @@ export const GameHud: React.FC<GameHudProps> = ({
   onInspectClue,
   onLockPointer,
   onInteract,
+  onReloadGun,
+  onToggleGunEquip,
 }) => {
   const isPlaying = hud.phase === 'playing';
   const isRidingBike = hud.phase === 'riding_bike';
@@ -442,7 +449,23 @@ export const GameHud: React.FC<GameHudProps> = ({
 
         {/* When Touch Controls are active, place icon-compact meters here so they never collide with the bottom-left joystick */}
         {isPlaying && showTouchControls && (
-          <div className="mt-1">{survivalBars}</div>
+          <div className="mt-1 flex flex-col gap-1">
+            {survivalBars}
+            {(hud.hasGun || hud.ammoReserve > 0) && (
+              <div
+                data-testid="ammo-hud-counter"
+                className="flex items-center gap-1.5 text-[11px] font-mono-num text-amber-200 pointer-events-auto"
+              >
+                <Crosshair className="w-3.5 h-3.5 text-amber-300 shrink-0" strokeWidth={2.1} />
+                <span className="font-semibold">
+                  {hud.ammoLoaded} / {hud.ammoReserve}
+                </span>
+                {hud.gunReloading && (
+                  <span className="text-[10px] text-amber-300/90">...</span>
+                )}
+              </div>
+            )}
+          </div>
         )}
       </div>
 
@@ -575,8 +598,8 @@ export const GameHud: React.FC<GameHudProps> = ({
                 e.currentTarget.blur();
                 onRestart();
               }}
-              aria-label="വീണ്ടും തുടങ്ങുക [R]"
-              title="വീണ്ടും തുടങ്ങുക [R]"
+              aria-label="വീണ്ടും തുടങ്ങുക"
+              title="വീണ്ടും തുടങ്ങുക"
               className={`${utilBtnSize} rounded-lg flex items-center justify-center bg-[#090d14]/75 border border-white/15 text-[#d7d2c8] hover:border-amber-400/60 hover:text-amber-200 transition-colors cursor-pointer`}
             >
               <RotateCcw className="w-4 h-4" strokeWidth={2} />
@@ -588,15 +611,73 @@ export const GameHud: React.FC<GameHudProps> = ({
       {/* CENTER: Reticle & Compact Contextual Interact Trigger */}
       {isPlaying && !hud.activeClue && !hud.inventoryOpen && (
         <>
-          <div className="fixed left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 pointer-events-none">
+          {/* Dynamic Focus Aim Reticle when gun is equipped (tightens when hiding/crouched, locks crimson on head) */}
+          {hud.hasGun && hud.gunEquipped ? (
             <div
-              className={`rounded-full transition-transform duration-150 ${
-                hud.prompt
-                  ? 'w-2.5 h-2.5 bg-amber-300 shadow-[0_0_10px_rgba(245,180,75,0.85)]'
-                  : 'w-1.5 h-1.5 bg-white/55'
-              }`}
-            />
-          </div>
+              data-testid="gun-focus-reticle"
+              data-focus={hud.aimFocus.toFixed(2)}
+              data-spread={Math.round(hud.aimSpreadPx)}
+              data-target-zone={hud.aimTargetZone}
+              className="fixed left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 pointer-events-none"
+            >
+              {(() => {
+                const spread = Math.round(hud.aimSpreadPx);
+                const isSteady = hud.aimFocus >= 0.68;
+                const isHeadLock = hud.aimTargetZone === 'head';
+                const isBodyLock = hud.aimTargetZone === 'body';
+                const tickColor = isHeadLock
+                  ? 'bg-red-400 shadow-[0_0_8px_rgba(248,113,113,0.95)]'
+                  : isBodyLock
+                    ? 'bg-amber-300 shadow-[0_0_7px_rgba(252,211,77,0.8)]'
+                    : isSteady
+                      ? 'bg-emerald-300/90 shadow-[0_0_6px_rgba(110,231,183,0.65)]'
+                      : 'bg-white/65';
+                const dotColor = isHeadLock
+                  ? 'bg-red-500 scale-125'
+                  : isSteady
+                    ? 'bg-amber-300'
+                    : 'bg-white/75';
+                return (
+                  <div className="relative w-0 h-0 flex items-center justify-center">
+                    {/* Center focus pip */}
+                    <span
+                      className={`absolute w-1.5 h-1.5 rounded-full transition-all duration-100 ${dotColor}`}
+                    />
+                    {/* Top tick */}
+                    <span
+                      className={`absolute w-[2px] h-2.5 transition-all duration-100 ${tickColor}`}
+                      style={{ transform: `translateY(${-(spread + 5)}px)` }}
+                    />
+                    {/* Bottom tick */}
+                    <span
+                      className={`absolute w-[2px] h-2.5 transition-all duration-100 ${tickColor}`}
+                      style={{ transform: `translateY(${spread + 5}px)` }}
+                    />
+                    {/* Left tick */}
+                    <span
+                      className={`absolute h-[2px] w-2.5 transition-all duration-100 ${tickColor}`}
+                      style={{ transform: `translateX(${-(spread + 5)}px)` }}
+                    />
+                    {/* Right tick */}
+                    <span
+                      className={`absolute h-[2px] w-2.5 transition-all duration-100 ${tickColor}`}
+                      style={{ transform: `translateX(${spread + 5}px)` }}
+                    />
+                  </div>
+                );
+              })()}
+            </div>
+          ) : (
+            <div className="fixed left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 pointer-events-none">
+              <div
+                className={`rounded-full transition-transform duration-150 ${
+                  hud.prompt
+                    ? 'w-2.5 h-2.5 bg-amber-300 shadow-[0_0_10px_rgba(245,180,75,0.85)]'
+                    : 'w-1.5 h-1.5 bg-white/55'
+                }`}
+              />
+            </div>
+          )}
 
           {hud.prompt && (
             <div className="fixed left-1/2 top-[56%] -translate-x-1/2 flex flex-col items-center text-center pointer-events-auto">
@@ -713,6 +794,87 @@ export const GameHud: React.FC<GameHudProps> = ({
       {/* BOTTOM-LEFT: Minimalist Survival Bars or Flat Bike Controls Hint on Desktop */}
       {isPlaying && !showTouchControls && (
         <div className="absolute bottom-6 left-6">{survivalBars}</div>
+      )}
+
+      {/* BOTTOM-RIGHT: Desktop Gun Ammo Counter (Loaded / Reserve) + Manual Reload [R] */}
+      {isPlaying && !showTouchControls && (hud.hasGun || hud.ammoReserve > 0) && (
+        <div
+          data-testid="ammo-hud-counter"
+          className="absolute bottom-6 right-6 flex items-center gap-2.5 pointer-events-auto hud-text-shadow"
+        >
+          <button
+            type="button"
+            tabIndex={-1}
+            disabled={!hud.hasGun}
+            onClick={(e) => {
+              e.currentTarget.blur();
+              onToggleGunEquip();
+            }}
+            title={hud.hasGun ? 'തോക്ക് എടുക്കുക/മാറ്റുക [Q]' : 'തോക്ക് കണ്ടെത്തിയിട്ടില്ല'}
+            className={`px-3 py-2 rounded-lg border flex items-center gap-2.5 transition-colors ${
+              hud.hasGun && hud.gunEquipped
+                ? 'bg-[#090d14]/84 border-amber-400/55 text-[#f4efe4] cursor-pointer hover:border-amber-300'
+                : 'bg-[#090d14]/65 border-white/15 text-[#9aa5b5]'
+            }`}
+          >
+            <Crosshair
+              className={`w-4 h-4 ${
+                hud.ammoLoaded > 0 ? 'text-amber-300' : 'text-red-400'
+              }`}
+              strokeWidth={2}
+            />
+            <div className="flex items-baseline gap-1 font-mono-num">
+              <span
+                className={`text-xl font-bold leading-none ${
+                  hud.ammoLoaded === 0 && hud.hasGun ? 'text-red-400' : 'text-[#f4efe4]'
+                }`}
+              >
+                {hud.ammoLoaded}
+              </span>
+              <span className="text-xs text-[#8f9baa]">/ {hud.ammoReserve}</span>
+            </div>
+            {/* Visual 2-round chamber pips */}
+            {hud.hasGun && (
+              <div className="flex items-center gap-1 ml-0.5">
+                {Array.from({ length: hud.ammoMagCapacity }).map((_, idx) => (
+                  <span
+                    key={idx}
+                    className={`w-1.5 h-3.5 rounded-[1px] ${
+                      idx < hud.ammoLoaded ? 'bg-amber-300' : 'bg-white/15'
+                    }`}
+                  />
+                ))}
+              </div>
+            )}
+          </button>
+
+          {hud.hasGun && (
+            <button
+              type="button"
+              tabIndex={-1}
+              data-testid="hud-reload-btn"
+              onClick={(e) => {
+                e.currentTarget.blur();
+                onReloadGun();
+              }}
+              aria-label="റീലോഡ് [R]"
+              title="റീലോഡ് [R]"
+              className={`h-11 px-3 rounded-lg border flex items-center gap-1.5 text-xs font-medium transition-colors cursor-pointer ${
+                hud.gunReloading
+                  ? 'bg-amber-400/25 border-amber-300 text-amber-200'
+                  : hud.ammoLoaded < hud.ammoMagCapacity && hud.ammoReserve > 0
+                    ? 'bg-amber-400/20 border-amber-400/65 text-amber-200 hover:bg-amber-400/30'
+                    : 'bg-[#090d14]/78 border-white/15 text-[#aeb8c7] hover:border-white/35'
+              }`}
+            >
+              <RotateCw
+                className={`w-4 h-4 ${hud.gunReloading ? 'animate-spin' : ''}`}
+                strokeWidth={2.1}
+              />
+              <span className="font-mono-num text-[11px]">[R]</span>
+            </button>
+          )}
+        </div>
       )}
       {isRidingBike && !showTouchControls && (
         <div className="absolute bottom-6 left-6 text-xs text-[#cfd6e0]/90 hud-text-shadow flex items-center gap-3">

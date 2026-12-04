@@ -16,6 +16,7 @@ export interface WorldInteractable {
   id: string;
   kind: InteractableKind;
   itemId?: InventoryItemId;
+  ammoCount?: number;
   labelMl: string;
   sublabelMl?: string;
   position: THREE.Vector3;

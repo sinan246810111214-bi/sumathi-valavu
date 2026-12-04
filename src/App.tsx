@@ -49,6 +49,17 @@ const INITIAL_HUD: HudSnapshot = {
   bikeThreatKind: null,
   bikeDodgeHint: null,
   bikeBoostActive: false,
+  hasGun: false,
+  gunEquipped: false,
+  ammoLoaded: 0,
+  ammoReserve: 0,
+  ammoMagCapacity: 2,
+  gunReloading: false,
+  aimFocus: 0.4,
+  aimSpreadPx: 28,
+  aimTargetZone: 'none',
+  sumathiHitsTaken: 0,
+  sumathiBanishedByGun: false,
   muted: false,
   stats: {
     elapsedSeconds: 0,
@@ -267,6 +278,8 @@ export default function App() {
             }
             onToggleCrouch={() => engineRef.current?.toggleCrouchAction()}
             onInteract={() => engineRef.current?.triggerInteractAction()}
+            onFireGun={() => engineRef.current?.fireGunAction()}
+            onReloadGun={() => engineRef.current?.reloadGunAction()}
             onBikeControls={(steer, throttle, boost) =>
               engineRef.current?.setVirtualBikeControls(steer, throttle, boost)
             }
@@ -294,6 +307,9 @@ export default function App() {
           onInspectClue={(id) => engineRef.current?.openClueById(id)}
           onLockPointer={() => engineRef.current?.requestPointerLockSafe()}
           onInteract={() => engineRef.current?.triggerInteractAction()}
+          onReloadGun={() => engineRef.current?.reloadGunAction()}
+          onFireGun={() => engineRef.current?.fireGunAction()}
+          onToggleGunEquip={() => engineRef.current?.toggleGunEquipAction()}
         />
       )}
 

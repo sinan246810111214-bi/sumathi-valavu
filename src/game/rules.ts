@@ -1617,3 +1617,264 @@ export function computeMonsoonWeatherParams(
   };
 }
 
+export interface OrientedBox2D {
+  centerX: number;
+  centerZ: number;
+  yaw: number; // Three.js rotation.y in radians
+  halfX: number;
+  halfZ: number;
+}
+
+/**
+ * Pure 2D Oriented Bounding Box (OBB) collision resolution matching Three.js Y-up
+ * rotation.y conventions. Pushes agents smoothly out along the shortest axis so neither
+ * the player nor Sumathi can walk through solid roadside obstacles like the abandoned car.
+ */
+export function resolveOrientedBoxCollision2D(
+  posX: number,
+  posZ: number,
+  agentRadius: number,
+  box: OrientedBox2D
+): { x: number; z: number; collided: boolean } {
+  const r = Math.max(0, Number.isFinite(agentRadius) ? agentRadius : 0);
+  const ex = Math.max(0.05, box.halfX) + r;
+  const ez = Math.max(0.05, box.halfZ) + r;
+
+  const dx = posX - box.centerX;
+  const dz = posZ - box.centerZ;
+  const cosY = Math.cos(box.yaw);
+  const sinY = Math.sin(box.yaw);
+
+  // Transform world delta into box-local coordinates
+  let localX = dx * cosY - dz * sinY;
+  let localZ = dx * sinY + dz * cosY;
+
+  if (Math.abs(localX) >= ex || Math.abs(localZ) >= ez) {
+    return { x: posX, z: posZ, collided: false };
+  }
+
+  const penX = ex - Math.abs(localX);
+  const penZ = ez - Math.abs(localZ);
+
+  if (penX <= penZ) {
+    localX = (localX >= 0 ? 1 : -1) * ex;
+  } else {
+    localZ = (localZ >= 0 ? 1 : -1) * ez;
+  }
+
+  // Transform resolved point back to world coordinates
+  const outX = box.centerX + localX * cosY + localZ * sinY;
+  const outZ = box.centerZ - localX * sinY + localZ * cosY;
+  return { x: outX, z: outZ, collided: true };
+}
+
+export const GUN_MAGAZINE_CAPACITY = 2;
+export const TOTAL_SCAVENGE_BULLETS = 6;
+
+export interface GunReloadResult {
+  loaded: number;
+  reserve: number;
+  loadedCount: number;
+  reloaded: boolean;
+}
+
+/**
+ * Pure manual reload calculation for the 6-bullet stealth survival gun.
+ * Loads up to `magCapacity` (2) rounds from reserve (e.g. 0/6 -> 2/4).
+ */
+export function computeReloadAmmo(
+  loaded: number,
+  reserve: number,
+  magCapacity = GUN_MAGAZINE_CAPACITY
+): GunReloadResult {
+  const cap = Math.max(1, Math.floor(magCapacity));
+  const curLoaded = Math.max(0, Math.min(cap, Math.floor(loaded)));
+  const curReserve = Math.max(0, Math.floor(reserve));
+  const needed = cap - curLoaded;
+  if (needed <= 0 || curReserve <= 0) {
+    return {
+      loaded: curLoaded,
+      reserve: curReserve,
+      loadedCount: 0,
+      reloaded: false,
+    };
+  }
+  const taken = Math.min(needed, curReserve);
+  return {
+    loaded: curLoaded + taken,
+    reserve: curReserve - taken,
+    loadedCount: taken,
+    reloaded: true,
+  };
+}
+
+export interface GunAimFocusInput {
+  isHiding: boolean;
+  isCrouching: boolean;
+  isMoving: boolean;
+  isSprinting: boolean;
+  recoilAmount: number; // 0..1
+}
+
+export interface GunAimFocusOutput {
+  focusRatio: number; // 0..1 (1 = razor-steady focus in cover/crouch)
+  spreadPx: number; // reticle spread radius in px
+  isStealthSteady: boolean;
+}
+
+/**
+ * Computes center-screen aim focus & reticle spread:
+ * - Wide and unsteady while standing, walking, or sprinting in the open.
+ * - Tightly focused when crouched or hidden in cover as the player steadies their breath.
+ */
+export function computeGunAimFocus(input: GunAimFocusInput): GunAimFocusOutput {
+  const recoil = Math.max(0, Math.min(1, Number.isFinite(input.recoilAmount) ? input.recoilAmount : 0));
+  let baseFocus: number;
+
+  if (input.isHiding) {
+    baseFocus = 0.98;
+  } else if (input.isCrouching) {
+    baseFocus = input.isMoving ? 0.72 : 0.92;
+  } else if (input.isSprinting) {
+    baseFocus = 0.1;
+  } else if (input.isMoving) {
+    baseFocus = 0.24;
+  } else {
+    baseFocus = 0.42;
+  }
+
+  const focusRatio = Math.max(0.05, Math.min(1, baseFocus - recoil * 0.48));
+  const spreadPx = Math.round(8 + (1 - focusRatio) * 32);
+  const isStealthSteady = (input.isHiding || input.isCrouching) && focusRatio >= 0.65;
+
+  return {
+    focusRatio,
+    spreadPx,
+    isStealthSteady,
+  };
+}
+
+export type GunShotOutcome =
+  | 'open_shot_dodge_catch'
+  | 'banished_headshot'
+  | 'stagger_body'
+  | 'banished_body'
+  | 'missed_echo_alert';
+
+export interface StealthGunshotInput {
+  isHiding: boolean;
+  isCrouching: boolean;
+  hitZone: 'none' | 'body' | 'head';
+  sumathiVisible: boolean;
+  sumathiDistWorld: number;
+  currentHitsOnSumathi: number;
+  sumathiBanished: boolean;
+}
+
+export interface StealthGunshotResult {
+  outcome: GunShotOutcome;
+  nextHitsOnSumathi: number;
+  alertsEcho: boolean;
+  banished: boolean;
+  triggersOpenLungeCatch: boolean;
+}
+
+/**
+ * Evaluates stealth vs. open-frontal gun combat rules against Sumathi:
+ * - Open frontal shot (standing in the open while Sumathi is active/nearby):
+ *   Sumathi dodges at supernatural speed and immediately lunges to catch the player.
+ * - Stealth headshot (hidden or crouched + head hit): 1-bullet banishment!
+ * - Stealth body shot (hidden or crouched + body hit): staggers on hit 1, banishes on hit 2.
+ * - Miss / distant echo: gunshot echo alerts Sumathi into enraged hunt toward firing spot.
+ */
+export function evaluateStealthGunshot(
+  input: StealthGunshotInput
+): StealthGunshotResult {
+  const hits = Math.max(0, Math.floor(input.currentHitsOnSumathi));
+  if (input.sumathiBanished) {
+    return {
+      outcome: 'missed_echo_alert',
+      nextHitsOnSumathi: hits,
+      alertsEcho: false,
+      banished: true,
+      triggersOpenLungeCatch: false,
+    };
+  }
+
+  const inCoverStealth = input.isHiding || input.isCrouching;
+
+  // Standing in the open in front of Sumathi: supernatural dodge & immediate lunge catch!
+  if (!inCoverStealth && input.sumathiVisible && input.sumathiDistWorld <= 42) {
+    return {
+      outcome: 'open_shot_dodge_catch',
+      nextHitsOnSumathi: hits,
+      alertsEcho: true,
+      banished: false,
+      triggersOpenLungeCatch: true,
+    };
+  }
+
+  if (inCoverStealth && input.sumathiVisible && input.hitZone === 'head') {
+    return {
+      outcome: 'banished_headshot',
+      nextHitsOnSumathi: 2,
+      alertsEcho: false,
+      banished: true,
+      triggersOpenLungeCatch: false,
+    };
+  }
+
+  if (inCoverStealth && input.sumathiVisible && input.hitZone === 'body') {
+    const nextHits = hits + 1;
+    if (nextHits >= 2) {
+      return {
+        outcome: 'banished_body',
+        nextHitsOnSumathi: 2,
+        alertsEcho: false,
+        banished: true,
+        triggersOpenLungeCatch: false,
+      };
+    }
+    return {
+      outcome: 'stagger_body',
+      nextHitsOnSumathi: nextHits,
+      alertsEcho: true,
+      banished: false,
+      triggersOpenLungeCatch: false,
+    };
+  }
+
+  return {
+    outcome: 'missed_echo_alert',
+    nextHitsOnSumathi: hits,
+    alertsEcho: true,
+    banished: false,
+    triggersOpenLungeCatch: false,
+  };
+}
+
+/**
+ * Checks whether shining the player's flashlight onto the haunted wooden corpse cart
+ * near the end of the road should trigger a subtle eerie heartbeat & fear tension spike.
+ */
+export function evaluateCorpseCartFlashlightTension(params: {
+  flashlightOn: boolean;
+  distanceWorld: number;
+  lookDotCart: number;
+  cooldownRemaining: number;
+}): { trigger: boolean; fearPulse: number } {
+  if (
+    !params.flashlightOn ||
+    params.cooldownRemaining > 0 ||
+    !Number.isFinite(params.distanceWorld) ||
+    params.distanceWorld > 18 ||
+    params.lookDotCart < 0.86
+  ) {
+    return { trigger: false, fearPulse: 0 };
+  }
+  const prox = Math.max(0.25, 1 - params.distanceWorld / 18);
+  return {
+    trigger: true,
+    fearPulse: Math.round(8 + prox * 10),
+  };
+}

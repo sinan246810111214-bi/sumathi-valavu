@@ -5,11 +5,13 @@ import {
   ArrowUp,
   ChevronLeft,
   ChevronRight,
+  Crosshair,
   Flashlight,
   FlashlightOff,
   Hand,
   LogOut,
   OctagonX,
+  RotateCw,
   Zap,
 } from 'lucide-react';
 import { computeVirtualJoystickVector } from '../game/rules';
@@ -24,6 +26,8 @@ interface MobileControlsProps {
   onToggleFlashlight: () => void;
   onToggleCrouch: () => void;
   onInteract: () => void;
+  onFireGun: () => void;
+  onReloadGun: () => void;
   onBikeControls: (steer: number, throttle: number, boost: boolean) => void;
 }
 
@@ -42,6 +46,8 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
   onToggleFlashlight,
   onToggleCrouch,
   onInteract,
+  onFireGun,
+  onReloadGun,
   onBikeControls,
 }) => {
   const stickRef = useRef<HTMLDivElement | null>(null);
@@ -398,6 +404,59 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
             : 'max(3.9rem, env(safe-area-inset-bottom, 0px))',
         }}
       >
+        {/* Combat Row (when Gun is acquired): Icon-only Reload + Fire buttons */}
+        {hud.hasGun && (
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              tabIndex={-1}
+              data-testid="mobile-reload-btn"
+              onClick={(e) => {
+                e.stopPropagation();
+                e.currentTarget.blur();
+                onReloadGun();
+              }}
+              aria-label="റീലോഡ്"
+              className={`${actionBtnClass} rounded-xl flex items-center justify-center border transition-all active:scale-95 cursor-pointer ${
+                hud.gunReloading
+                  ? 'bg-amber-400/35 border-amber-300 text-amber-100'
+                  : hud.ammoLoaded < hud.ammoMagCapacity && hud.ammoReserve > 0
+                    ? 'bg-amber-400/24 border-amber-400/75 text-amber-200'
+                    : 'bg-[#090d14]/75 border-white/18 text-[#a8b3c4]'
+              }`}
+            >
+              <RotateCw
+                className={`w-5 h-5 ${hud.gunReloading ? 'animate-spin' : ''}`}
+                strokeWidth={2.2}
+              />
+            </button>
+
+            <button
+              type="button"
+              tabIndex={-1}
+              data-testid="mobile-fire-btn"
+              onClick={(e) => {
+                e.stopPropagation();
+                e.currentTarget.blur();
+                onFireGun();
+              }}
+              aria-label="വെടിവെക്കുക"
+              className={`relative ${
+                isLandscapeCompact ? 'w-13 h-13' : 'w-14 h-14'
+              } rounded-full flex items-center justify-center border transition-all active:scale-95 cursor-pointer ${
+                hud.ammoLoaded > 0
+                  ? 'bg-red-600/85 text-white border-red-300/80 shadow-[0_0_20px_rgba(239,68,68,0.45)]'
+                  : 'bg-[#090d14]/75 text-[#9aa5b5] border-white/20'
+              }`}
+            >
+              <Crosshair className="w-6 h-6" strokeWidth={2.3} />
+              <span className="absolute -top-1 -right-1 px-1 min-w-[18px] h-4 rounded-sm bg-[#090d14] border border-amber-400/55 font-mono-num text-[9px] font-bold text-amber-200 flex items-center justify-center">
+                {hud.ammoLoaded}
+              </span>
+            </button>
+          </div>
+        )}
+
         {/* Prominent Icon-Only Interact / Pickup / Hide Action */}
         <button
           type="button"
