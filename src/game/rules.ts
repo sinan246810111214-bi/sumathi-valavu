@@ -1522,3 +1522,98 @@ export function computeFearVignetteParams(
     chromaticOpacity,
   };
 }
+
+export interface MonsoonWeatherInput {
+  sumathiWorldDist: number;
+  sumathiMode: SumathiMode;
+  dangerLevel: number;
+  bikeThreatKind?: 'sumathi' | 'bat' | null;
+  isDawnCinematic?: boolean;
+}
+
+export interface MonsoonWeatherParams {
+  stormIntensity: number; // 0..1 overall monsoon squall & mist intensity
+  rainPrimaryOpacity: number; // 0..0.34 low-opacity diagonal rain streaks
+  rainSecondaryOpacity: number; // 0..0.22 parallax fine wind-driven rain
+  mistBackOpacity: number; // 0..0.30 low-opacity rolling valley mist
+  mistFrontOpacity: number; // 0..0.24 faster foreground fog wisps
+  fogDensityBoost: number; // 0..0.022 extra Three.js FogExp2 thickness
+  rainDurationSec: number; // 0.78s (drizzle) -> 0.42s (heavy squall)
+}
+
+/**
+ * Pure deterministic calculator for the dynamic Kerala monsoon rain & fog system.
+ * Triggers smoothly as Sumathi approaches, peaks during stalks/chases/bike ambushes,
+ * keeps CSS overlays strictly low-opacity for psychological tension without obscuring vision,
+ * and clears completely at dawn or when Sumathi is dormant/banished.
+ */
+export function computeMonsoonWeatherParams(
+  input: MonsoonWeatherInput
+): MonsoonWeatherParams {
+  if (
+    input.isDawnCinematic ||
+    input.sumathiMode === 'banished' ||
+    (input.sumathiMode === 'dormant' && input.bikeThreatKind !== 'sumathi')
+  ) {
+    return {
+      stormIntensity: 0,
+      rainPrimaryOpacity: 0,
+      rainSecondaryOpacity: 0,
+      mistBackOpacity: 0,
+      mistFrontOpacity: 0,
+      fogDensityBoost: 0,
+      rainDurationSec: 0.78,
+    };
+  }
+
+  const dist = Number.isFinite(input.sumathiWorldDist)
+    ? Math.max(0, input.sumathiWorldDist)
+    : 999;
+  const danger = Number.isFinite(input.dangerLevel)
+    ? Math.max(0, Math.min(1, input.dangerLevel))
+    : 0;
+
+  // Starts swelling softly at 34u, intensifies heavily inside 18u
+  const rawProx = Math.max(0, Math.min(1, 1 - dist / 34));
+  const curvedProx = Math.pow(rawProx, 1.25);
+
+  let modeMult = 1.0;
+  let modeFloor = 0;
+  if (input.sumathiMode === 'chase' || input.sumathiMode === 'final_chase') {
+    modeMult = 1.25;
+    modeFloor = 0.74;
+  } else if (input.sumathiMode === 'stalk') {
+    modeMult = 1.12;
+    modeFloor = rawProx > 0.15 ? 0.34 : 0;
+  } else if (input.sumathiMode === 'retreat') {
+    modeMult = 0.55;
+  }
+
+  if (input.bikeThreatKind === 'sumathi') {
+    modeFloor = Math.max(modeFloor, 0.86);
+  }
+
+  const stormIntensity = Math.max(
+    0,
+    Math.min(1, Math.max(curvedProx * modeMult, danger * 0.92, modeFloor))
+  );
+
+  // Strict low-opacity caps so the 3D scene and Sumathi remain readable and chilling
+  const rainPrimaryOpacity = stormIntensity * 0.34;
+  const rainSecondaryOpacity = Math.max(0, (stormIntensity - 0.12) / 0.88) * 0.22;
+  const mistBackOpacity = stormIntensity * 0.3;
+  const mistFrontOpacity = Math.max(0, (stormIntensity - 0.18) / 0.82) * 0.24;
+  const fogDensityBoost = stormIntensity * 0.022;
+  const rainDurationSec = 0.78 - stormIntensity * 0.36;
+
+  return {
+    stormIntensity,
+    rainPrimaryOpacity,
+    rainSecondaryOpacity,
+    mistBackOpacity,
+    mistFrontOpacity,
+    fogDensityBoost,
+    rainDurationSec,
+  };
+}
+

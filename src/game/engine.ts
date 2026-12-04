@@ -31,6 +31,7 @@ import {
   computeBikeCameraShake,
   computeCameraBobAndSway,
   computeCharacterGroundingTransform,
+  computeMonsoonWeatherParams,
   computeVehicleGroundingTransform,
   countClues,
   evaluateBikeAmbushEncounter,
@@ -1470,11 +1471,27 @@ export class SumathiValavuEngine {
     return null;
   }
 
+  private getActiveSumathiDistance(): number {
+    if (this.sumathiMode === 'dormant' || this.sumathiMode === 'banished') {
+      return 999;
+    }
+    return this.sumathiPos.distanceTo(this.playerPos);
+  }
+
   private pushHudSnapshot(): void {
     const lm = getLandmarkForMeter(this.playerMeter);
+    const sumathiDistance = this.getActiveSumathiDistance();
+    const weather = computeMonsoonWeatherParams({
+      sumathiWorldDist: sumathiDistance,
+      sumathiMode: this.sumathiMode,
+      dangerLevel: this.dangerLevel,
+      bikeThreatKind: this.bikeThreatKind,
+      isDawnCinematic: this.phase === 'cinematic_dawn',
+    });
     document.body.dataset.distance = String(Math.round(this.playerMeter));
     document.body.dataset.phase = this.phase;
     document.body.dataset.fear = String(Math.round(this.fear));
+    document.body.dataset.weather = weather.stormIntensity.toFixed(2);
     document.body.dataset.bikeLateral = this.bikeLateral.toFixed(2);
     document.body.dataset.bikeDodges = String(this.bikeDodges);
     document.body.dataset.bikeBatDodges = String(this.bikeBatDodges);
@@ -1495,6 +1512,7 @@ export class SumathiValavuEngine {
       isSprinting: this.isSprinting,
       isPointerLocked: this.isPointerLocked,
       sumathiMode: this.sumathiMode,
+      sumathiDistance: Math.round(sumathiDistance * 10) / 10,
       inventory: [...this.inventory],
       inventoryOpen: this.inventoryOpen,
       journalEntries: [...this.journalEntries],
@@ -2546,6 +2564,8 @@ export class SumathiValavuEngine {
       this.world.sumathiGroup.position.set(this.sumathiPos.x, gy, this.sumathiPos.z);
       this.world.sumathiGroup.lookAt(this.playerPos.x, gy, this.playerPos.z);
       this.world.sumathiGroup.visible = true;
+      const previewDist = this.sumathiPos.distanceTo(this.playerPos);
+      this.dangerLevel = Math.max(0.35, Math.min(0.85, 1 - previewDist / 24));
       return;
     }
 
@@ -3485,10 +3505,18 @@ export class SumathiValavuEngine {
         0.24 * bikeFlicker;
     }
 
-    // Dynamic thick horror fog density (even thicker around the haunted 650m Kavu bend)
+    // Dynamic thick horror fog density (thickens around 650m Kavu bend + when Sumathi is nearby)
     if (this.phase !== 'cinematic_dawn') {
       const kavuProximity = Math.max(0, 1 - Math.abs(this.playerMeter - 650) / 140);
-      const targetDensity = NIGHT_FOG_DENSITY_BASE + kavuProximity * 0.016;
+      const weather = computeMonsoonWeatherParams({
+        sumathiWorldDist: this.getActiveSumathiDistance(),
+        sumathiMode: this.sumathiMode,
+        dangerLevel: this.dangerLevel,
+        bikeThreatKind: this.bikeThreatKind,
+        isDawnCinematic: false,
+      });
+      const targetDensity =
+        NIGHT_FOG_DENSITY_BASE + kavuProximity * 0.016 + weather.fogDensityBoost;
       (this.scene.fog as THREE.FogExp2).density = THREE.MathUtils.damp(
         (this.scene.fog as THREE.FogExp2).density,
         targetDensity,

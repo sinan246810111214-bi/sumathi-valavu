@@ -158,3 +158,138 @@
   transition: opacity 360ms ease-out;
   will-change: opacity;
 }
+
+/* Dynamic Kerala Monsoon Rain & Rolling Mist Overlays (low-opacity, GPU-composited) */
+@keyframes monsoonRainSweep {
+  0% {
+    transform: translate3d(0, -140px, 0) skewX(-13deg);
+  }
+  100% {
+    transform: translate3d(-44px, 140px, 0) skewX(-13deg);
+  }
+}
+
+@keyframes monsoonMistDriftRight {
+  0% {
+    transform: translate3d(-8%, 0, 0) scale(1.06);
+  }
+  50% {
+    transform: translate3d(6%, -1.5%, 0) scale(1.1);
+  }
+  100% {
+    transform: translate3d(-8%, 0, 0) scale(1.06);
+  }
+}
+
+@keyframes monsoonMistDriftLeft {
+  0% {
+    transform: translate3d(7%, 1%, 0) scale(1.08);
+  }
+  50% {
+    transform: translate3d(-7%, -1%, 0) scale(1.12);
+  }
+  100% {
+    transform: translate3d(7%, 1%, 0) scale(1.08);
+  }
+}
+
+.monsoon-fade-layer {
+  transition: opacity 780ms cubic-bezier(0.22, 1, 0.36, 1);
+  will-change: opacity;
+}
+
+.monsoon-rain-primary {
+  background-image: repeating-linear-gradient(
+    90deg,
+    transparent 0px,
+    transparent 24px,
+    rgba(205, 226, 248, 0.8) 24px,
+    rgba(205, 226, 248, 0.8) 25.5px,
+    transparent 25.5px,
+    transparent 61px,
+    rgba(180, 210, 240, 0.62) 61px,
+    rgba(180, 210, 240, 0.62) 62.2px,
+    transparent 62.2px,
+    transparent 94px
+  );
+  -webkit-mask-image: repeating-linear-gradient(
+    180deg,
+    transparent 0px,
+    transparent 34px,
+    rgba(0, 0, 0, 0.95) 38px,
+    rgba(0, 0, 0, 0.3) 82px,
+    transparent 90px,
+    transparent 140px
+  );
+  mask-image: repeating-linear-gradient(
+    180deg,
+    transparent 0px,
+    transparent 34px,
+    rgba(0, 0, 0, 0.95) 38px,
+    rgba(0, 0, 0, 0.3) 82px,
+    transparent 90px,
+    transparent 140px
+  );
+  animation-name: monsoonRainSweep;
+  animation-timing-function: linear;
+  animation-iteration-count: infinite;
+  will-change: transform;
+}
+
+.monsoon-rain-secondary {
+  background-image: repeating-linear-gradient(
+    90deg,
+    transparent 0px,
+    transparent 39px,
+    rgba(182, 212, 242, 0.72) 39px,
+    rgba(182, 212, 242, 0.72) 40.5px,
+    transparent 40.5px,
+    transparent 86px,
+    rgba(165, 198, 232, 0.52) 86px,
+    rgba(165, 198, 232, 0.52) 87px,
+    transparent 87px,
+    transparent 128px
+  );
+  -webkit-mask-image: repeating-linear-gradient(
+    180deg,
+    transparent 0px,
+    transparent 52px,
+    rgba(0, 0, 0, 0.9) 56px,
+    rgba(0, 0, 0, 0.25) 114px,
+    transparent 122px,
+    transparent 180px
+  );
+  mask-image: repeating-linear-gradient(
+    180deg,
+    transparent 0px,
+    transparent 52px,
+    rgba(0, 0, 0, 0.9) 56px,
+    rgba(0, 0, 0, 0.25) 114px,
+    transparent 122px,
+    transparent 180px
+  );
+  animation-name: monsoonRainSweep;
+  animation-timing-function: linear;
+  animation-iteration-count: infinite;
+  will-change: transform;
+}
+
+.monsoon-mist-back {
+  background:
+    radial-gradient(ellipse 62% 46% at 18% 82%, rgba(145, 174, 204, 0.42) 0%, transparent 72%),
+    radial-gradient(ellipse 58% 44% at 84% 78%, rgba(132, 162, 194, 0.38) 0%, transparent 70%),
+    radial-gradient(ellipse 75% 36% at 50% 96%, rgba(118, 146, 178, 0.46) 0%, transparent 72%),
+    radial-gradient(ellipse 54% 34% at 22% 18%, rgba(126, 152, 182, 0.24) 0%, transparent 68%);
+  animation: monsoonMistDriftRight 14s ease-in-out infinite;
+  will-change: transform;
+}
+
+.monsoon-mist-front {
+  background:
+    radial-gradient(ellipse 55% 40% at 76% 68%, rgba(164, 192, 220, 0.36) 0%, transparent 68%),
+    radial-gradient(ellipse 60% 38% at 28% 72%, rgba(140, 170, 200, 0.34) 0%, transparent 68%),
+    radial-gradient(ellipse 48% 30% at 82% 24%, rgba(134, 160, 188, 0.24) 0%, transparent 66%);
+  animation: monsoonMistDriftLeft 10.5s ease-in-out infinite;
+  will-change: transform;
+}
+

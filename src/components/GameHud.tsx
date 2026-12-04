@@ -17,7 +17,11 @@ import {
   VolumeX,
   Zap,
 } from 'lucide-react';
-import { computeFearVignetteParams, ITEM_CATALOG } from '../game/rules';
+import {
+  computeFearVignetteParams,
+  computeMonsoonWeatherParams,
+  ITEM_CATALOG,
+} from '../game/rules';
 import { TOTAL_ROAD_METERS } from '../game/roadCurve';
 import type { ClueLore, HudSnapshot, InventoryItemId } from '../game/types';
 
@@ -133,6 +137,13 @@ export const GameHud: React.FC<GameHudProps> = ({
     dangerLevel: hud.dangerLevel,
     isDawnCinematic,
   });
+  const weather = computeMonsoonWeatherParams({
+    sumathiWorldDist: hud.sumathiDistance,
+    sumathiMode: hud.sumathiMode,
+    dangerLevel: hud.dangerLevel,
+    bikeThreatKind: hud.bikeThreatKind,
+    isDawnCinematic,
+  });
   const progressPct = Math.min(100, (hud.distanceMeters / TOTAL_ROAD_METERS) * 100);
 
   const utilBtnSize = isLandscapeCompact ? 'w-10 h-10' : 'w-11 h-11';
@@ -206,8 +217,58 @@ export const GameHud: React.FC<GameHudProps> = ({
 
   return (
     <div className="fixed inset-0 z-20 pointer-events-none overflow-hidden">
-      {/* Lightweight atmospheric Film Grain + GPU-composited Fear Vignette */}
+      {/* Lightweight atmospheric Film Grain + Dynamic Monsoon Rain & Mist + GPU-composited Fear Vignette */}
       <div className="absolute inset-0 film-grain-overlay opacity-70" />
+
+      {/* Dynamic Kerala Monsoon Rain & Rolling Mist (triggers smoothly when Sumathi is nearby) */}
+      <div
+        aria-hidden="true"
+        data-testid="monsoon-weather-overlay"
+        data-storm-intensity={weather.stormIntensity.toFixed(3)}
+        data-rain-opacity={weather.rainPrimaryOpacity.toFixed(3)}
+        data-mist-opacity={weather.mistBackOpacity.toFixed(3)}
+        className="absolute inset-0 pointer-events-none overflow-hidden"
+      >
+        {/* Rolling Kerala Valley Mist (Back Layer) */}
+        <div
+          className="absolute -inset-x-[12%] -inset-y-[6%] monsoon-fade-layer"
+          style={{ opacity: weather.mistBackOpacity }}
+        >
+          <div className="w-full h-full monsoon-mist-back" />
+        </div>
+
+        {/* Faster Foreground Mist Wisps */}
+        <div
+          className="absolute -inset-x-[12%] -inset-y-[6%] monsoon-fade-layer"
+          style={{ opacity: weather.mistFrontOpacity }}
+        >
+          <div className="w-full h-full monsoon-mist-front" />
+        </div>
+
+        {/* Slanted Heavy Kerala Monsoon Rain (Primary Streaks) */}
+        <div
+          className="absolute -inset-[22%] monsoon-fade-layer"
+          style={{ opacity: weather.rainPrimaryOpacity }}
+        >
+          <div
+            className="w-full h-full monsoon-rain-primary"
+            style={{ animationDuration: `${weather.rainDurationSec.toFixed(2)}s` }}
+          />
+        </div>
+
+        {/* Parallax Fine Wind-Driven Rain (Secondary Layer) */}
+        <div
+          className="absolute -inset-[22%] monsoon-fade-layer"
+          style={{ opacity: weather.rainSecondaryOpacity }}
+        >
+          <div
+            className="w-full h-full monsoon-rain-secondary"
+            style={{
+              animationDuration: `${(weather.rainDurationSec * 1.38).toFixed(2)}s`,
+            }}
+          />
+        </div>
+      </div>
 
       {/* Static subtle atmospheric edge frame */}
       <div aria-hidden="true" className="absolute inset-0 fear-vignette-base" />

@@ -31,6 +31,7 @@ const INITIAL_HUD: HudSnapshot = {
   isSprinting: false,
   isPointerLocked: false,
   sumathiMode: 'dormant',
+  sumathiDistance: 999,
   inventory: [],
   inventoryOpen: false,
   journalEntries: [],

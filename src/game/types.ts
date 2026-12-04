@@ -107,6 +107,7 @@ export interface HudSnapshot {
   isSprinting: boolean;
   isPointerLocked: boolean;
   sumathiMode: SumathiMode;
+  sumathiDistance: number; // world units (999 when dormant/banished)
   inventory: InventoryItemId[];
   inventoryOpen: boolean;
   journalEntries: JournalEntryId[];

@@ -19,6 +19,7 @@ import {
   computeCameraBobAndSway,
   computeCharacterGroundingTransform,
   computeFearVignetteParams,
+  computeMonsoonWeatherParams,
   computeVehicleGroundingTransform,
   computeVirtualJoystickVector,
   countClues,
@@ -904,3 +905,67 @@ test('screen-space fear vignette darkens and contracts monotonically as fear ris
   assert.equal(dawn.tunnelOpacity, 0);
   assert.equal(dawn.chromaticOpacity, 0);
 });
+
+test('dynamic Kerala monsoon weather & fog intensifies smoothly when Sumathi is nearby and clears at dawn', () => {
+  const dormant = computeMonsoonWeatherParams({
+    sumathiWorldDist: 50,
+    sumathiMode: 'dormant',
+    dangerLevel: 0,
+  });
+  assert.equal(dormant.stormIntensity, 0);
+  assert.equal(dormant.rainPrimaryOpacity, 0);
+  assert.equal(dormant.mistBackOpacity, 0);
+  assert.equal(dormant.fogDensityBoost, 0);
+
+  const farPatrol = computeMonsoonWeatherParams({
+    sumathiWorldDist: 28,
+    sumathiMode: 'patrol',
+    dangerLevel: 0.05,
+  });
+  const nearbyStalk = computeMonsoonWeatherParams({
+    sumathiWorldDist: 14,
+    sumathiMode: 'stalk',
+    dangerLevel: 0.42,
+  });
+  const activeChase = computeMonsoonWeatherParams({
+    sumathiWorldDist: 6,
+    sumathiMode: 'chase',
+    dangerLevel: 0.85,
+  });
+
+  // Monotonic buildup as Sumathi draws near
+  assert.ok(farPatrol.stormIntensity > 0);
+  assert.ok(nearbyStalk.stormIntensity > farPatrol.stormIntensity);
+  assert.ok(activeChase.stormIntensity > nearbyStalk.stormIntensity);
+  assert.ok(activeChase.rainPrimaryOpacity > nearbyStalk.rainPrimaryOpacity);
+  assert.ok(activeChase.mistBackOpacity > nearbyStalk.mistBackOpacity);
+  assert.ok(activeChase.fogDensityBoost > nearbyStalk.fogDensityBoost);
+  assert.ok(activeChase.rainDurationSec < farPatrol.rainDurationSec);
+
+  // Strict low-opacity bounds so overlays heighten tension without obscuring vision
+  assert.ok(activeChase.rainPrimaryOpacity <= 0.35);
+  assert.ok(activeChase.rainSecondaryOpacity <= 0.25);
+  assert.ok(activeChase.mistBackOpacity <= 0.32);
+  assert.ok(activeChase.mistFrontOpacity <= 0.26);
+
+  // Bike ambush with Sumathi also triggers a monsoon squall
+  const bikeAmbush = computeMonsoonWeatherParams({
+    sumathiWorldDist: 999,
+    sumathiMode: 'dormant',
+    dangerLevel: 0.6,
+    bikeThreatKind: 'sumathi',
+  });
+  assert.ok(bikeAmbush.stormIntensity >= 0.8);
+
+  // Dawn cinematic clears the monsoon storm
+  const dawn = computeMonsoonWeatherParams({
+    sumathiWorldDist: 5,
+    sumathiMode: 'chase',
+    dangerLevel: 1,
+    isDawnCinematic: true,
+  });
+  assert.equal(dawn.stormIntensity, 0);
+  assert.equal(dawn.rainPrimaryOpacity, 0);
+  assert.equal(dawn.mistBackOpacity, 0);
+});
+
