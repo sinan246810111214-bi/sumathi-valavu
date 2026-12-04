@@ -511,12 +511,44 @@ export interface SumathiDecisionOutput {
 }
 
 /**
- * Evaluates Sumathi's horror AI state transitions with fair warning windows & escape options:
+ * Computes Sumathi's accelerating pursuit speed during active chases.
+ * - Regular 'chase': starts slightly below player full sprint (6.95 u/s) so the player
+ *   has a brief high-tension window to cut their flashlight and duck into cover, then
+ *   accelerates relentlessly over 13 seconds so pure running NEVER saves the player
+ *   (catches a continuously sprinting player in ~12-13s).
+ * - 'final_chase' (750m..942m): terrifying sprint pressure toward Thattukada (7.35..8.5 u/s),
+ *   fast enough to catch any hesitating/walking player while keeping a clean sprint winnable.
+ */
+export function computeSumathiChaseSpeed(
+  mode: 'chase' | 'final_chase',
+  modeTimer: number,
+  sumathiWorldDist: number
+): number {
+  const t = Math.max(0, Number.isFinite(modeTimer) ? modeTimer : 0);
+  const dist = Math.max(0, Number.isFinite(sumathiWorldDist) ? sumathiWorldDist : 0);
+
+  if (mode === 'final_chase') {
+    const finalRamp = Math.min(1, t / 14.0);
+    return 7.35 + finalRamp * 1.15;
+  }
+
+  // Regular chase: relentless 13-second catch curve
+  const ramp = Math.min(1, t / 13.0);
+  const baseSpeed = 6.95 + ramp * 3.35; // 6.95 u/s -> 10.30 u/s over 13s
+  const gapPressure = dist > 11.0 ? Math.min(1.45, (dist - 11.0) * 0.15) : 0;
+  const endgameSurge = t > 10.5 ? Math.min(2.2, (t - 10.5) * 0.85) : 0;
+  return baseSpeed + gapPressure + endgameSurge;
+}
+
+/**
+ * Evaluates Sumathi's horror AI state transitions with fair warning windows & stealth escape:
  * - Graceful opening (first 10s or before 75m): dormant so spawn is atmospheric & survivable
  * - Warning telegraph: patrolling Sumathi stalks for 2.2s before escalating into full chase
  * - Light Trap: flashlight ON within 15–17.5 world units triggers stalk -> chase
- * - Stealth & Sprint Evasion: hiding in darkness (> 6u), crouching dark (> 12u), or outrunning (> 26u) breaks chase
- * - Final 200m (750m..942m): thrilling 'final_chase' at 5.4 u/s (player sprints at 8.4 u/s)
+ * - Relentless 13s Pursuit: pure running no longer breaks chase — she accelerates and catches
+ *   a fleeing runner within ~13 seconds unless the player cuts the light and hides/crouches
+ * - Stealth Evasion: hiding in darkness (> 5u) or crouching in darkness (> 11u) breaks chase
+ * - Final 200m (750m..942m): high-pressure 'final_chase' toward Thattukada's safe light
  */
 export function evaluateSumathiBehavior(
   input: SumathiDecisionInput
@@ -561,7 +593,7 @@ export function evaluateSumathiBehavior(
     );
     return {
       nextMode: 'final_chase',
-      moveSpeedWorld: 5.4,
+      moveSpeedWorld: computeSumathiChaseSpeed('final_chase', modeTimer, sumathiWorldDist),
       caughtPlayer: caught,
       dangerLevel: danger,
     };
@@ -578,12 +610,10 @@ export function evaluateSumathiBehavior(
       nextMode = 'patrol';
     }
   } else if (currentMode === 'chase') {
-    // Fair escape options: hide in darkness, crouch quietly with light off, or sprint out of range
-    if (isHiding && !flashlightOn && sumathiWorldDist > 6.0) {
+    // Only true stealth (hiding or crouching in darkness) breaks chase — pure running cannot outrun her!
+    if (isHiding && !flashlightOn && sumathiWorldDist > 5.0) {
       nextMode = 'retreat';
-    } else if (!flashlightOn && isCrouching && sumathiWorldDist > 12.0 && modeTimer > 2.0) {
-      nextMode = 'retreat';
-    } else if (sumathiWorldDist > 26) {
+    } else if (!flashlightOn && isCrouching && sumathiWorldDist > 11.0 && modeTimer > 1.8) {
       nextMode = 'retreat';
     }
   } else {
@@ -609,13 +639,14 @@ export function evaluateSumathiBehavior(
     }
   }
 
+  const chaseTimerForSpeed = currentMode === nextMode ? modeTimer : 0;
   const speedMap: Record<SumathiMode, number> = {
     dormant: 0,
     patrol: 1.8,
     stalk: 2.35,
-    chase: 4.95,
+    chase: computeSumathiChaseSpeed('chase', chaseTimerForSpeed, sumathiWorldDist),
     retreat: 4.6,
-    final_chase: 5.4,
+    final_chase: computeSumathiChaseSpeed('final_chase', chaseTimerForSpeed, sumathiWorldDist),
     banished: 0,
   };
 
@@ -1082,6 +1113,8 @@ export interface BikeAmbushEvalOutput {
   dangerLevel: number;
   outcome: 'none' | 'dodged' | 'hit';
   resolvedWaveId: number | null;
+  nearMiss: boolean;
+  nearMissSide: -1 | 1;
 }
 
 /**
@@ -1113,6 +1146,8 @@ export function evaluateBikeAmbushEncounter(
       dangerLevel: 0.12,
       outcome: 'none',
       resolvedWaveId: null,
+      nearMiss: false,
+      nearMissSide: 1,
     };
   }
 
@@ -1122,6 +1157,9 @@ export function evaluateBikeAmbushEncounter(
       targetWave.swayAmp;
   const sumathiLateral = Math.max(-2.15, Math.min(2.15, rawLat));
   const distanceAhead = targetWave.meter - input.bikeMeter;
+  const latDelta = input.bikeLateral - sumathiLateral;
+  const absLatDelta = Math.abs(latDelta);
+  const nearMissSide: -1 | 1 = latDelta >= 0 ? 1 : -1;
 
   // Visible in the foggy road ahead within 95m until 12m behind
   const visible = distanceAhead <= 95 && distanceAhead >= -12;
@@ -1143,7 +1181,7 @@ export function evaluateBikeAmbushEncounter(
   if (
     input.invulnTimer <= 0 &&
     Math.abs(distanceAhead) <= 2.35 &&
-    Math.abs(input.bikeLateral - sumathiLateral) <= 1.2
+    absLatDelta <= 1.2
   ) {
     return {
       activeWaveId,
@@ -1154,8 +1192,16 @@ export function evaluateBikeAmbushEncounter(
       dangerLevel: 0.98,
       outcome: 'hit',
       resolvedWaveId: targetWave.id,
+      nearMiss: false,
+      nearMissSide,
     };
   }
+
+  // Thrilling close-shave near-miss when whipping past Sumathi without colliding
+  const nearMiss =
+    Math.abs(distanceAhead) <= 3.6 &&
+    absLatDelta > 1.2 &&
+    absLatDelta <= 2.95;
 
   // Clean dodge once motorcycle clears past Sumathi's position safely
   if (distanceAhead < -2.4) {
@@ -1168,6 +1214,8 @@ export function evaluateBikeAmbushEncounter(
       dangerLevel: 0.2,
       outcome: 'dodged',
       resolvedWaveId: targetWave.id,
+      nearMiss,
+      nearMissSide,
     };
   }
 
@@ -1180,6 +1228,8 @@ export function evaluateBikeAmbushEncounter(
     dangerLevel,
     outcome: 'none',
     resolvedWaveId: null,
+    nearMiss,
+    nearMissSide,
   };
 }
 
@@ -1200,6 +1250,8 @@ export interface BikeBatEvalOutput {
   dangerLevel: number;
   outcome: 'none' | 'dodged' | 'hit';
   resolvedWaveId: number | null;
+  nearMiss: boolean;
+  nearMissSide: -1 | 1;
 }
 
 /**
@@ -1232,6 +1284,8 @@ export function evaluateBikeBatEncounter(
       dangerLevel: 0.1,
       outcome: 'none',
       resolvedWaveId: null,
+      nearMiss: false,
+      nearMissSide: 1,
     };
   }
 
@@ -1249,6 +1303,9 @@ export function evaluateBikeBatEncounter(
     startLateral + (targetWave.targetLateral - startLateral) * easeOut + flutter;
   const batHeight =
     5.4 - 4.25 * easeOut + Math.sin(input.elapsed * 14 + targetWave.id) * 0.12;
+  const latDelta = input.bikeLateral - batLateral;
+  const absLatDelta = Math.abs(latDelta);
+  const nearMissSide: -1 | 1 = latDelta >= 0 ? 1 : -1;
 
   let dodgeHint: 'left' | 'right' | null = null;
   if (distanceAhead <= 62 && distanceAhead >= 2.0) {
@@ -1261,10 +1318,7 @@ export function evaluateBikeBatEncounter(
       : 0.12;
 
   // Direct bat strike at rider/headlight plane -> flips/crashes the bike!
-  if (
-    Math.abs(distanceAhead) <= 2.15 &&
-    Math.abs(input.bikeLateral - batLateral) <= 1.05
-  ) {
+  if (Math.abs(distanceAhead) <= 2.15 && absLatDelta <= 1.05) {
     return {
       activeWaveId,
       batMeter: targetWave.meter,
@@ -1275,8 +1329,16 @@ export function evaluateBikeBatEncounter(
       dangerLevel: 1.0,
       outcome: 'hit',
       resolvedWaveId: targetWave.id,
+      nearMiss: false,
+      nearMissSide,
     };
   }
+
+  // Close-shave near-miss when a swooping bat whips just past the rider's helmet
+  const nearMiss =
+    Math.abs(distanceAhead) <= 3.4 &&
+    absLatDelta > 1.05 &&
+    absLatDelta <= 2.75;
 
   // Cleanly dodged past the swooping bat
   if (distanceAhead < -2.2) {
@@ -1290,6 +1352,8 @@ export function evaluateBikeBatEncounter(
       dangerLevel: 0.18,
       outcome: 'dodged',
       resolvedWaveId: targetWave.id,
+      nearMiss,
+      nearMissSide,
     };
   }
 
@@ -1303,10 +1367,158 @@ export function evaluateBikeBatEncounter(
     dangerLevel,
     outcome: 'none',
     resolvedWaveId: null,
+    nearMiss,
+    nearMissSide,
   };
 }
 
+export interface BikeCameraShakeInput {
+  speed: number;
+  maxSpeed: number;
+  boostActive: boolean;
+  elapsed: number;
+  trauma: number;
+  nearMissBurst: number;
+  nearMissSide: -1 | 1;
+  stumbleTimer: number;
+}
 
+export interface BikeCameraShakeOutput {
+  offsetX: number;
+  offsetY: number;
+  rollRad: number;
+  pitchRad: number;
+  fovPunch: number;
+  intensity: number;
+}
 
+/**
+ * Pure deterministic multi-frequency camera shake synthesizer for manual bike escape.
+ * Blends speed-scaled road/engine vibration, high-RPM boost buffet, near-miss adrenaline
+ * directional whip-shock, and impact trauma into smooth non-nauseating camera offsets.
+ */
+export function computeBikeCameraShake(
+  input: BikeCameraShakeInput
+): BikeCameraShakeOutput {
+  const safeMax = Math.max(1, input.maxSpeed);
+  const speedRatio = Math.max(0, Math.min(1.15, input.speed / safeMax));
+  const speedCurve = Math.max(0, (speedRatio - 0.35) / 0.65);
+  const speedAmp = speedCurve * speedCurve * 0.042 + (input.boostActive ? 0.028 : 0);
 
+  const nearMiss = Math.max(0, Math.min(1, input.nearMissBurst));
+  const nearMissSq = nearMiss * nearMiss;
+  const trauma = Math.max(0, Math.min(1, input.trauma));
+  const traumaSq = trauma * trauma;
+  const stumble = input.stumbleTimer > 0 ? Math.min(1, input.stumbleTimer / 0.7) : 0;
 
+  const t = input.elapsed;
+  // Layered engine/asphalt harmonics (non-repeating organic feel without jagged white noise)
+  const hX =
+    Math.sin(t * 29.3) * 0.55 +
+    Math.sin(t * 47.7 + 1.3) * 0.3 +
+    Math.cos(t * 71.1 + 0.4) * 0.15;
+  const hY =
+    Math.cos(t * 33.7 + 0.7) * 0.55 +
+    Math.sin(t * 53.9 + 2.1) * 0.3 +
+    Math.sin(t * 79.3) * 0.15;
+  const hRoll =
+    Math.sin(t * 23.1 + 0.9) * 0.6 + Math.cos(t * 41.3 + 1.8) * 0.4;
+
+  const totalPosAmp =
+    speedAmp + nearMissSq * 0.095 + traumaSq * 0.12 + stumble * 0.05;
+  const totalRollAmp =
+    speedCurve * 0.011 +
+    (input.boostActive ? 0.009 : 0) +
+    nearMissSq * 0.048 +
+    traumaSq * 0.055;
+
+  // Directional shockwave pushes camera subtly away from the hazard side on near-miss
+  const whipPushX = input.nearMissSide * nearMissSq * 0.065;
+  const whipRoll = -input.nearMissSide * nearMissSq * 0.036;
+
+  const offsetX = hX * totalPosAmp + whipPushX;
+  const offsetY = hY * totalPosAmp * 0.82;
+  const rollRad = hRoll * totalRollAmp + whipRoll;
+  const pitchRad =
+    (Math.sin(t * 37.2) * (speedAmp * 0.25 + nearMissSq * 0.022));
+  const fovPunch = nearMiss * 4.8 + (input.boostActive ? 1.8 : 0);
+
+  const intensity = Math.max(
+    0,
+    Math.min(
+      1,
+      speedCurve * 0.45 +
+        (input.boostActive ? 0.22 : 0) +
+        nearMiss * 0.75 +
+        traumaSq * 0.6
+    )
+  );
+
+  return {
+    offsetX,
+    offsetY,
+    rollRad,
+    pitchRad,
+    fovPunch,
+    intensity,
+  };
+}
+
+export interface FearVignetteParams {
+  fearRatio: number;
+  outerOpacity: number;
+  outerScale: number;
+  tunnelOpacity: number;
+  tunnelScale: number;
+  chromaticOpacity: number;
+}
+
+/**
+ * Pure deterministic calculation for the GPU-composited screen-space fear vignette.
+ * Uses opacity + uniform scale (never dynamic gradient strings) so CSS transitions
+ * run smoothly on the compositor thread without main-thread repaints.
+ */
+export function computeFearVignetteParams(
+  fear: number,
+  options?: { dangerLevel?: number; isDawnCinematic?: boolean }
+): FearVignetteParams {
+  const safeFear = Number.isFinite(fear) ? Math.max(0, Math.min(100, fear)) : 0;
+  const fearRatio = safeFear / 100;
+  const danger = Number.isFinite(options?.dangerLevel)
+    ? Math.max(0, Math.min(1, options!.dangerLevel!))
+    : 0;
+
+  if (options?.isDawnCinematic) {
+    return {
+      fearRatio: 0,
+      outerOpacity: 0,
+      outerScale: 1.24,
+      tunnelOpacity: 0,
+      tunnelScale: 1.18,
+      chromaticOpacity: 0,
+    };
+  }
+
+  const easedFear = Math.pow(fearRatio, 1.1);
+  // Subtle baseline edge darkening at calm fear, intensifying strongly toward deep dread
+  const outerOpacity = 0.22 + easedFear * 0.74;
+  // Contracting scale pulls the radial darkening smoothly inward around viewport edges
+  const outerScale = 1.22 - easedFear * 0.24;
+
+  // Secondary claustrophobic peripheral darkening builds above 20% fear
+  const tunnelRamp = Math.max(0, (fearRatio - 0.2) / 0.8);
+  const tunnelOpacity = Math.pow(tunnelRamp, 1.25) * 0.86;
+  const tunnelScale = 1.18 - Math.pow(tunnelRamp, 1.1) * 0.2;
+
+  const stress = Math.max(fearRatio, danger);
+  const chromaticOpacity = Math.max(0, (stress - 0.22) / 0.78) * 0.85;
+
+  return {
+    fearRatio,
+    outerOpacity,
+    outerScale,
+    tunnelOpacity,
+    tunnelScale,
+    chromaticOpacity,
+  };
+}

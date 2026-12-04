@@ -15,8 +15,10 @@ import {
   canLightStoneLamp,
   canRepairBike,
   collectSpareBattery,
+  computeBikeCameraShake,
   computeCameraBobAndSway,
   computeCharacterGroundingTransform,
+  computeFearVignetteParams,
   computeVehicleGroundingTransform,
   computeVirtualJoystickVector,
   countClues,
@@ -168,7 +170,7 @@ test('Sumathi AI enforces opening grace, fair stalk telegraph, light trap chase,
     lampLit: false,
   });
   assert.equal(lightTrapped.nextMode, 'chase');
-  assert.ok(lightTrapped.moveSpeedWorld < 5.2);
+  assert.ok(lightTrapped.moveSpeedWorld >= 6.9);
 
   // Hiding in darkness breaks chase cleanly
   const evaded = evaluateSumathiBehavior({
@@ -185,19 +187,20 @@ test('Sumathi AI enforces opening grace, fair stalk telegraph, light trap chase,
   assert.equal(evaded.nextMode, 'retreat');
   assert.equal(evaded.caughtPlayer, false);
 
-  // Outrunning chase also forces retreat
-  const outran = evaluateSumathiBehavior({
+  // Pure running with flashlight/upright does NOT force retreat anymore — Sumathi stays in relentless chase
+  const stillChasing = evaluateSumathiBehavior({
     playerMeter: 360,
     sumathiWorldDist: 28,
     flashlightOn: true,
     isHiding: false,
     isCrouching: false,
     currentMode: 'chase',
-    modeTimer: 3,
+    modeTimer: 6,
     elapsedSeconds: 50,
     lampLit: false,
   });
-  assert.equal(outran.nextMode, 'retreat');
+  assert.equal(stillChasing.nextMode, 'chase');
+  assert.ok(stillChasing.moveSpeedWorld > 8.4, 'Mid-chase Sumathi should accelerate faster than player sprint');
 
   const finalChase = evaluateSumathiBehavior({
     playerMeter: 810,
@@ -211,7 +214,59 @@ test('Sumathi AI enforces opening grace, fair stalk telegraph, light trap chase,
     lampLit: false,
   });
   assert.equal(finalChase.nextMode, 'final_chase');
-  assert.ok(finalChase.moveSpeedWorld > 5.0 && finalChase.moveSpeedWorld < 6.0);
+  assert.ok(finalChase.moveSpeedWorld >= 7.3 && finalChase.moveSpeedWorld <= 8.6);
+});
+
+test('Sumathi relentlessly catches a continuously sprinting player within 13 seconds when they only try to run away', () => {
+  const simulateSprintChase = (initialGap: number): { caught: boolean; catchTime: number } => {
+    const dt = 0.05;
+    let gap = initialGap;
+    let stamina = 100;
+    let modeTimer = 0;
+
+    for (let step = 0; step < 400; step++) {
+      const decision = evaluateSumathiBehavior({
+        playerMeter: 300,
+        sumathiWorldDist: gap,
+        flashlightOn: true,
+        isHiding: false,
+        isCrouching: false,
+        currentMode: 'chase',
+        modeTimer,
+        elapsedSeconds: 45 + modeTimer,
+        lampLit: false,
+      });
+
+      if (decision.caughtPlayer) {
+        return { caught: true, catchTime: modeTimer };
+      }
+      assert.equal(decision.nextMode, 'chase', 'Pure running must not make Sumathi give up');
+
+      const st = updateStamina(stamina, true, true, false, dt);
+      stamina = st.stamina;
+      const playerSpeed = st.isSprinting ? 8.4 : 5.2;
+      gap = Math.max(0, gap + (playerSpeed - decision.moveSpeedWorld) * dt);
+      modeTimer += dt;
+    }
+
+    return { caught: false, catchTime: modeTimer };
+  };
+
+  // Standard light-trap encounter (15u lead): caught right around 11-13 seconds!
+  const standardRun = simulateSprintChase(15.0);
+  assert.equal(standardRun.caught, true, 'Continuously sprinting player must be caught');
+  assert.ok(
+    standardRun.catchTime >= 9.0 && standardRun.catchTime <= 13.0,
+    `Expected catch within 9..13s from 15u lead, got ${standardRun.catchTime.toFixed(2)}s`
+  );
+
+  // Max late-road light-trap encounter (17.5u lead): still caught within 13 seconds!
+  const wideRun = simulateSprintChase(17.5);
+  assert.equal(wideRun.caught, true, 'Even from max trigger distance, pure sprinting must be caught');
+  assert.ok(
+    wideRun.catchTime <= 13.2,
+    `Expected catch by ~13s from 17.5u lead, got ${wideRun.catchTime.toFixed(2)}s`
+  );
 });
 
 test('illusion trap activates between 500m and 800m and springs when approached', () => {
@@ -740,6 +795,112 @@ test('swooping bat (wawwal) evaluator descends from canopy, triggers flip hit on
   assert.equal(dodged.resolvedWaveId, firstBat.id);
 });
 
+test('bike camera shake scales with speed, boost, and near-miss close shaves', () => {
+  const slowCoast = computeBikeCameraShake({
+    speed: 10,
+    maxSpeed: 38.5,
+    boostActive: false,
+    elapsed: 1.25,
+    trauma: 0,
+    nearMissBurst: 0,
+    nearMissSide: 1,
+    stumbleTimer: 0,
+  });
 
+  const fastBoost = computeBikeCameraShake({
+    speed: 38.5,
+    maxSpeed: 38.5,
+    boostActive: true,
+    elapsed: 1.25,
+    trauma: 0,
+    nearMissBurst: 0,
+    nearMissSide: 1,
+    stumbleTimer: 0,
+  });
 
+  const nearMissShock = computeBikeCameraShake({
+    speed: 32,
+    maxSpeed: 38.5,
+    boostActive: false,
+    elapsed: 1.25,
+    trauma: 0.5,
+    nearMissBurst: 1.0,
+    nearMissSide: 1,
+    stumbleTimer: 0,
+  });
 
+  assert.equal(slowCoast.intensity, 0, 'Slow coasting below speed threshold should have zero speed shake');
+  assert.ok(fastBoost.intensity > 0.55, 'High-speed boost should produce noticeable shake intensity');
+  assert.ok(fastBoost.fovPunch > 0, 'Boost should add subtle FOV punch');
+  assert.ok(
+    nearMissShock.intensity > fastBoost.intensity,
+    'Near-miss shock should spike intensity above normal boost rumble'
+  );
+  assert.ok(
+    nearMissShock.fovPunch >= 4.0,
+    'Near-miss shock should trigger a crisp adrenaline FOV punch'
+  );
+
+  // Verify near-miss triggers on close shave past Sumathi without colliding
+  const wave = BIKE_AMBUSH_WAVES[0];
+  const closePass = evaluateBikeAmbushEncounter({
+    bikeMeter: wave.meter - 0.5,
+    bikeLateral: wave.baseLateral + 1.9,
+    elapsed: 0,
+    resolvedIds: [],
+    invulnTimer: 0,
+  });
+  assert.equal(closePass.outcome, 'none');
+  assert.equal(closePass.nearMiss, true);
+
+  // Verify near-miss triggers on close shave past a swooping bat
+  const bat = BIKE_BAT_WAVES[0];
+  const batClosePass = evaluateBikeBatEncounter({
+    bikeMeter: bat.meter - 0.4,
+    bikeLateral: bat.targetLateral - 1.75,
+    elapsed: 0,
+    resolvedIds: [],
+  });
+  assert.equal(batClosePass.outcome, 'none');
+  assert.equal(batClosePass.nearMiss, true);
+});
+
+test('screen-space fear vignette darkens and contracts monotonically as fear rises and clears at dawn', () => {
+  const calm = computeFearVignetteParams(0);
+  const tense = computeFearVignetteParams(40);
+  const panic = computeFearVignetteParams(90);
+  const maxFear = computeFearVignetteParams(100);
+
+  // Subtle baseline at 0 fear, zero tunnel vision
+  assert.ok(calm.outerOpacity > 0.15 && calm.outerOpacity < 0.3);
+  assert.equal(calm.tunnelOpacity, 0);
+  assert.ok(calm.outerScale > 1.15);
+
+  // Monotonic darkening (opacity rises) and edge constriction (scale drops) as fear climbs
+  assert.ok(tense.outerOpacity > calm.outerOpacity);
+  assert.ok(panic.outerOpacity > tense.outerOpacity);
+  assert.ok(maxFear.outerOpacity > panic.outerOpacity && maxFear.outerOpacity <= 1);
+
+  assert.ok(tense.outerScale < calm.outerScale);
+  assert.ok(panic.outerScale < tense.outerScale);
+  assert.ok(maxFear.outerScale < panic.outerScale);
+
+  // Peripheral tunnel vignette kicks in above 20% fear and intensifies toward 100%
+  assert.ok(tense.tunnelOpacity > 0);
+  assert.ok(panic.tunnelOpacity > tense.tunnelOpacity);
+  assert.ok(maxFear.tunnelOpacity > panic.tunnelOpacity);
+
+  // Clamping & NaN safety
+  const negative = computeFearVignetteParams(-40);
+  const nanVal = computeFearVignetteParams(Number.NaN);
+  const overflow = computeFearVignetteParams(250);
+  assert.equal(negative.outerOpacity, calm.outerOpacity);
+  assert.equal(nanVal.outerOpacity, calm.outerOpacity);
+  assert.equal(overflow.outerOpacity, maxFear.outerOpacity);
+
+  // Dawn cinematic clears vignette smoothly
+  const dawn = computeFearVignetteParams(95, { dangerLevel: 0.9, isDawnCinematic: true });
+  assert.equal(dawn.outerOpacity, 0);
+  assert.equal(dawn.tunnelOpacity, 0);
+  assert.equal(dawn.chromaticOpacity, 0);
+});

@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { X } from 'lucide-react';
 import { CLUE_LORE, ITEM_CATALOG, JOURNAL_CATALOG } from '../game/rules';
 import type {
   ClueLore,
@@ -184,9 +185,11 @@ export const InventoryModal: React.FC<InventoryModalProps> = ({
               e.currentTarget.blur();
               onClose();
             }}
-            className="px-3.5 py-2 text-xs sm:text-sm font-semibold text-[#0c0d10] bg-[#e2aa49] hover:bg-[#f0be63] transition-colors cursor-pointer shrink-0"
+            aria-label="അടയ്ക്കുക [I]"
+            title="അടയ്ക്കുക [I]"
+            className="w-11 h-11 rounded-lg flex items-center justify-center text-[#0c0d10] bg-[#e2aa49] hover:bg-[#f0be63] transition-colors cursor-pointer shrink-0"
           >
-            അടയ്ക്കുക [I]
+            <X className="w-5 h-5" strokeWidth={2.4} />
           </button>
         </div>
 

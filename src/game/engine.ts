@@ -28,6 +28,7 @@ import {
   canRepairBike,
   CLUE_LORE,
   collectSpareBattery,
+  computeBikeCameraShake,
   computeCameraBobAndSway,
   computeCharacterGroundingTransform,
   computeVehicleGroundingTransform,
@@ -169,6 +170,7 @@ export class SumathiValavuEngine {
   private onHudUpdate: (snapshot: HudSnapshot) => void;
 
   private isSoftwareGl: boolean;
+  private isMobileDevice: boolean;
   private renderer: THREE.WebGLRenderer;
   private scene: THREE.Scene;
   private camera: THREE.PerspectiveCamera;
@@ -266,6 +268,7 @@ export class SumathiValavuEngine {
   private previewSumathiMode = false;
   private previewBikeRideMode = false;
   private previewBikeStartMeter: number | null = null;
+  private previewInitialFear: number | null = null;
 
   // Realistic 3D GLB Motorcycle state (wheels, manual steering, lean/tilt, ambushes, bats, crash)
   private bikeModelRoot: THREE.Object3D | null = null;
@@ -285,6 +288,11 @@ export class SumathiValavuEngine {
   private bikeResolvedBats: number[] = [];
   private bikeScaredWaves = new Set<number>();
   private bikeScreechedBats = new Set<number>();
+  private bikeNearMissAmbushIds = new Set<number>();
+  private bikeNearMissBatIds = new Set<number>();
+  private bikeNearMissBurst = 0;
+  private bikeNearMissSide: -1 | 1 = 1;
+  private bikeShakeIntensity = 0;
   private bikeThreatKind: 'sumathi' | 'bat' | null = null;
   private bikeDodgeHint: 'left' | 'right' | null = null;
   private bikeBoostActive = false;
@@ -314,6 +322,12 @@ export class SumathiValavuEngine {
     this.container = container;
     this.onHudUpdate = onHudUpdate;
     this.isSoftwareGl = detectSoftwareWebGL();
+    this.isMobileDevice =
+      typeof window !== 'undefined' &&
+      ((typeof window.matchMedia === 'function' &&
+        window.matchMedia('(pointer: coarse)').matches) ||
+        (typeof navigator !== 'undefined' && navigator.maxTouchPoints > 0) ||
+        Math.min(window.innerWidth, window.innerHeight) < 768);
     this.audio = new SumathiAudioEngine();
     const queryParams =
       typeof window !== 'undefined'
@@ -332,20 +346,26 @@ export class SumathiValavuEngine {
         );
       }
     }
+    const rawFear = queryParams?.get('previewFear');
+    if (rawFear !== null && rawFear !== '') {
+      const parsedFear = Number(rawFear);
+      if (Number.isFinite(parsedFear)) {
+        this.previewInitialFear = THREE.MathUtils.clamp(parsedFear, 0, 100);
+      }
+    }
 
-    // Renderer setup following Three.js & Software-WebGL guidelines
+    // Renderer setup following Three.js, Mobile GPU & Software-WebGL guidelines
     this.renderer = new THREE.WebGLRenderer({
-      antialias: !this.isSoftwareGl,
+      antialias: !this.isSoftwareGl && !this.isMobileDevice,
       powerPreference: 'high-performance',
     });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.0;
-    this.renderer.setPixelRatio(
-      this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 2)
-    );
+    const maxDpr = this.isSoftwareGl ? 1 : this.isMobileDevice ? 1.35 : 2;
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, maxDpr));
     this.renderer.shadowMap.enabled = !this.isSoftwareGl;
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.shadowMap.type = THREE.PCFShadowMap;
 
     const width = container.clientWidth || window.innerWidth;
     const height = container.clientHeight || window.innerHeight;
@@ -396,9 +416,10 @@ export class SumathiValavuEngine {
     );
     this.flashlight.castShadow = !this.isSoftwareGl;
     if (!this.isSoftwareGl) {
-      this.flashlight.shadow.mapSize.set(1024, 1024);
+      const shadowRes = this.isMobileDevice ? 512 : 1024;
+      this.flashlight.shadow.mapSize.set(shadowRes, shadowRes);
       this.flashlight.shadow.camera.near = 0.4;
-      this.flashlight.shadow.camera.far = 42;
+      this.flashlight.shadow.camera.far = this.isMobileDevice ? 34 : 42;
       this.flashlight.shadow.bias = -0.0005;
       this.flashlight.shadow.normalBias = 0.02;
     }
@@ -413,22 +434,28 @@ export class SumathiValavuEngine {
 
     // Procedural Textures & World
     this.textures = createProceduralTextures(
-      this.renderer.capabilities.getMaxAnisotropy()
+      this.isMobileDevice
+        ? Math.min(4, this.renderer.capabilities.getMaxAnisotropy())
+        : this.renderer.capabilities.getMaxAnisotropy()
     );
     this.world = buildSumathiWorld(this.scene, this.textures);
     this.loadSumathiFbxModel();
     this.loadBikeGlbModel();
 
-    // Post-processing (GPU only: Bloom + Film Grain + Vignette + Dynamic Chromatic Aberration)
+    // Post-processing (GPU only; half-res bloom on mobile for smooth 60 FPS)
     if (!this.isSoftwareGl) {
       this.composer = new EffectComposer(this.renderer);
       this.composer.addPass(new RenderPass(this.scene, this.camera));
 
+      const bloomScale = this.isMobileDevice ? 0.5 : 1.0;
       this.bloomPass = new UnrealBloomPass(
-        new THREE.Vector2(width, height),
-        0.55,
+        new THREE.Vector2(
+          Math.max(1, Math.round(width * bloomScale)),
+          Math.max(1, Math.round(height * bloomScale))
+        ),
+        this.isMobileDevice ? 0.42 : 0.55,
         0.42,
-        0.72
+        0.74
       );
       this.composer.addPass(this.bloomPass);
 
@@ -886,8 +913,12 @@ export class SumathiValavuEngine {
         const isFast =
           this.sumathiMode === 'chase' || this.sumathiMode === 'final_chase';
         const isRetreat = this.sumathiMode === 'retreat';
+        const chaseAccel =
+          this.sumathiMode === 'chase'
+            ? Math.min(1, this.sumathiModeTimer / 13) * 0.75
+            : 0.25;
         this.sumathiWalkAction.timeScale = isFast
-          ? 1.45
+          ? 1.55 + chaseAccel
           : isRetreat
             ? 1.15
             : 1.0;
@@ -1227,10 +1258,10 @@ export class SumathiValavuEngine {
     this.spareBatteries = 0;
     this.flashlightOn = true;
     this.stamina = 100;
-    this.fear = 0;
+    this.fear = this.previewInitialFear ?? 0;
     this.dangerLevel = 0;
     this.audio.setDangerLevel(0, 0, this.elapsedTotal);
-    this.audio.setFearLevel(0, 0);
+    this.audio.setFearLevel(this.fear, 0);
     this.isCrouching = false;
     this.isHiding = false;
     this.isSprinting = false;
@@ -1298,6 +1329,11 @@ export class SumathiValavuEngine {
     this.bikeResolvedBats = [];
     this.bikeScaredWaves.clear();
     this.bikeScreechedBats.clear();
+    this.bikeNearMissAmbushIds.clear();
+    this.bikeNearMissBatIds.clear();
+    this.bikeNearMissBurst = 0;
+    this.bikeNearMissSide = 1;
+    this.bikeShakeIntensity = 0;
     this.bikeThreatKind = null;
     this.bikeDodgeHint = null;
     this.bikeBoostActive = false;
@@ -1393,6 +1429,7 @@ export class SumathiValavuEngine {
     document.body.dataset.bikeLateral = this.bikeLateral.toFixed(2);
     document.body.dataset.bikeDodges = String(this.bikeDodges);
     document.body.dataset.bikeBatDodges = String(this.bikeBatDodges);
+    document.body.dataset.bikeShake = this.bikeShakeIntensity.toFixed(2);
   }
 
   private computeWarningAlert(): string | null {
@@ -1418,7 +1455,7 @@ export class SumathiValavuEngine {
         ? this.flashlightOn
           ? 'ടോർച്ച് [F] ഉടൻ ഓഫ് ചെയ്യൂ!'
           : 'നിശ്ശബ്ദമായി ഒളിച്ചിരിക്കൂ...'
-        : 'സുമതി പാഞ്ഞടുക്കുന്നു — ഓടൂ അല്ലെങ്കിൽ ടോർച്ച് ഓഫ് ചെയ്ത് ഒളിക്കൂ!';
+        : 'സുമതി പാഞ്ഞടുക്കുന്നു! വെറും ഓട്ടം പോരാ — ടോർച്ച് [F] ഓഫ് ചെയ്ത് ഒളിക്കൂ!';
     }
     if (this.sumathiMode === 'stalk' && this.dangerLevel > 0.25) {
       return this.flashlightOn
@@ -1437,6 +1474,7 @@ export class SumathiValavuEngine {
     const lm = getLandmarkForMeter(this.playerMeter);
     document.body.dataset.distance = String(Math.round(this.playerMeter));
     document.body.dataset.phase = this.phase;
+    document.body.dataset.fear = String(Math.round(this.fear));
     document.body.dataset.bikeLateral = this.bikeLateral.toFixed(2);
     document.body.dataset.bikeDodges = String(this.bikeDodges);
     document.body.dataset.bikeBatDodges = String(this.bikeBatDodges);
@@ -1655,6 +1693,8 @@ export class SumathiValavuEngine {
     const height = this.container.clientHeight || window.innerHeight;
     if (width <= 0 || height <= 0) return;
 
+    const maxDpr = this.isSoftwareGl ? 1 : this.isMobileDevice ? 1.35 : 2;
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, maxDpr));
     this.camera.aspect = width / height;
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(width, height);
@@ -1662,7 +1702,11 @@ export class SumathiValavuEngine {
       this.composer.setSize(width, height);
     }
     if (this.bloomPass) {
-      this.bloomPass.resolution.set(width, height);
+      const bloomScale = this.isMobileDevice ? 0.5 : 1.0;
+      this.bloomPass.resolution.set(
+        Math.max(1, Math.round(width * bloomScale)),
+        Math.max(1, Math.round(height * bloomScale))
+      );
     }
   };
 
@@ -1678,6 +1722,7 @@ export class SumathiValavuEngine {
     window.addEventListener('mouseup', this.onMouseUp);
     window.addEventListener('blur', this.onWindowBlur);
     window.addEventListener('resize', this.onResize);
+    window.addEventListener('orientationchange', this.onResize);
     document.addEventListener('pointerlockchange', this.onPointerLockChange);
     document.addEventListener('visibilitychange', this.onVisibilityChange);
     this.renderer.domElement.addEventListener(
@@ -2041,6 +2086,11 @@ export class SumathiValavuEngine {
     ).map((w) => w.id);
     this.bikeScaredWaves.clear();
     this.bikeScreechedBats.clear();
+    this.bikeNearMissAmbushIds.clear();
+    this.bikeNearMissBatIds.clear();
+    this.bikeNearMissBurst = 0;
+    this.bikeNearMissSide = 1;
+    this.bikeShakeIntensity = 0;
     this.bikeThreatKind = null;
     this.bikeDodgeHint = null;
     this.bikeBoostActive = false;
@@ -2525,7 +2575,7 @@ export class SumathiValavuEngine {
         this.world.sumathiGroup.visible = true;
         this.showToast('ദൂരെ ചിലങ്കയുടെ ശബ്ദം... ടോർച്ച് കെടുത്തി ഒളിക്കൂ!', 4.0);
       } else if (decision.nextMode === 'chase') {
-        this.showToast('അവൾ നിന്നെ കണ്ടു! ഓടൂ അല്ലെങ്കിൽ ടോർച്ച് ഓഫ് ചെയ്ത് ഒളിക്കൂ!', 3.2);
+        this.showToast('അവൾ പാഞ്ഞടുക്കുന്നു! വെറും ഓട്ടം കൊണ്ട് രക്ഷയില്ല — ടോർച്ച് ഓഫ് ചെയ്ത് ഒളിക്കൂ!', 3.6);
       } else if (decision.nextMode === 'final_chase') {
         // Position her dramatically behind player for the final 200m sprint to Thattukada
         if (dist > 28 || !this.world.sumathiGroup.visible) {
@@ -2971,42 +3021,6 @@ export class SumathiValavuEngine {
     (this.world.bikeHeadlightCone.material as THREE.MeshBasicMaterial).opacity = 0.34;
     this.flashlight.intensity = 0;
 
-    // Cinematic over-the-shoulder chase camera framing the hooded rider cleanly while keeping the road & hazards unobstructed
-    const camDist = boostActive ? 3.24 : 3.02;
-    const desiredCamX = pt.x - tan.x * camDist;
-    const desiredCamY = gy + 1.84 + Math.sin(this.elapsedTotal * 26) * 0.011;
-    const desiredCamZ = pt.z - tan.z * camDist;
-
-    if (!this.bikeCameraInitialized) {
-      this.bikeCameraPos.set(desiredCamX, desiredCamY, desiredCamZ);
-      this.bikeCameraInitialized = true;
-    } else {
-      this.bikeCameraPos.x = THREE.MathUtils.damp(this.bikeCameraPos.x, desiredCamX, 10, dt);
-      this.bikeCameraPos.y = THREE.MathUtils.damp(this.bikeCameraPos.y, desiredCamY, 10, dt);
-      this.bikeCameraPos.z = THREE.MathUtils.damp(this.bikeCameraPos.z, desiredCamZ, 10, dt);
-    }
-
-    this.trauma = Math.max(0, this.trauma - dt * 1.8);
-    const shake = this.trauma * this.trauma;
-    const shakeX = (Math.random() - 0.5) * 0.14 * shake;
-    const shakeY = (Math.random() - 0.5) * 0.12 * shake;
-
-    this.camera.position.set(
-      this.bikeCameraPos.x + shakeX,
-      this.bikeCameraPos.y + shakeY,
-      this.bikeCameraPos.z
-    );
-    this.camera.lookAt(ahead.x, ahead.y + 1.12, ahead.z);
-    this.camera.rotation.z -= this.bikeLeanAngle * 0.36 + (Math.random() - 0.5) * 0.07 * shake;
-
-    const targetFov = boostActive
-      ? 80
-      : THREE.MathUtils.clamp(68 + (this.bikeRideSpeed / 38.5) * 8, 68, 78);
-    if (Math.abs(this.camera.fov - targetFov) > 0.05) {
-      this.camera.fov = THREE.MathUtils.damp(this.camera.fov, targetFov, 4.5, dt);
-      this.camera.updateProjectionMatrix();
-    }
-
     this.audio.updateBikeRev(Math.min(1, this.bikeRideSpeed / 38.5));
     this.updatePooledStreetlights(this.world.bikeGroup.position);
 
@@ -3038,6 +3052,19 @@ export class SumathiValavuEngine {
         this.trauma = Math.max(this.trauma, 0.38);
         this.fear = Math.min(82, this.fear + 14);
       }
+
+      // Close-shave near-miss shockwave when whipping past Sumathi!
+      if (
+        ambush.nearMiss &&
+        !this.bikeNearMissAmbushIds.has(ambush.activeWaveId)
+      ) {
+        this.bikeNearMissAmbushIds.add(ambush.activeWaveId);
+        this.bikeNearMissBurst = 1.0;
+        this.bikeNearMissSide = ambush.nearMissSide;
+        this.trauma = Math.max(this.trauma, 0.56);
+        this.fear = Math.min(88, this.fear + 10);
+        this.audio.playBikeDodgeWhoosh();
+      }
     } else {
       this.world.sumathiGroup.visible = false;
     }
@@ -3047,7 +3074,9 @@ export class SumathiValavuEngine {
       this.bikeDodges++;
       this.stats.bikeDodges = this.bikeDodges;
       this.fear = Math.max(8, this.fear - 12);
-      this.audio.playBikeDodgeWhoosh();
+      if (!this.bikeNearMissAmbushIds.has(ambush.resolvedWaveId)) {
+        this.audio.playBikeDodgeWhoosh();
+      }
       this.showToast(
         `സുമതിയെ വെട്ടിച്ചു! (${this.bikeDodges}/${BIKE_AMBUSH_WAVES.length})`,
         2.3
@@ -3100,6 +3129,15 @@ export class SumathiValavuEngine {
         this.audio.playBatScreech();
         this.trauma = Math.max(this.trauma, 0.34);
       }
+
+      // Close-shave near-miss shockwave when swooping bat whips right past the helmet!
+      if (bat.nearMiss && !this.bikeNearMissBatIds.has(bat.activeWaveId)) {
+        this.bikeNearMissBatIds.add(bat.activeWaveId);
+        this.bikeNearMissBurst = 1.0;
+        this.bikeNearMissSide = bat.nearMissSide;
+        this.trauma = Math.max(this.trauma, 0.58);
+        this.audio.playBikeDodgeWhoosh();
+      }
     } else {
       this.world.batFlockGroup.visible = false;
     }
@@ -3108,7 +3146,9 @@ export class SumathiValavuEngine {
       this.bikeResolvedBats.push(bat.resolvedWaveId);
       this.bikeBatDodges++;
       this.stats.bikeBatDodges = this.bikeBatDodges;
-      this.audio.playBikeDodgeWhoosh();
+      if (!this.bikeNearMissBatIds.has(bat.resolvedWaveId)) {
+        this.audio.playBikeDodgeWhoosh();
+      }
       this.showToast(
         `വവ്വാലിനെ വെട്ടിച്ചു! (${this.bikeBatDodges}/${BIKE_BAT_WAVES.length})`,
         2.2
@@ -3117,6 +3157,58 @@ export class SumathiValavuEngine {
       this.bikeResolvedBats.push(bat.resolvedWaveId);
       this.triggerBikeFlipCrash();
       return;
+    }
+
+    // 3) Cinematic over-the-shoulder chase camera + speed & near-miss intensity camera shake
+    const camDist = boostActive ? 3.24 : 3.02;
+    const desiredCamX = pt.x - tan.x * camDist;
+    const desiredCamY = gy + 1.84 + Math.sin(this.elapsedTotal * 26) * 0.011;
+    const desiredCamZ = pt.z - tan.z * camDist;
+
+    if (!this.bikeCameraInitialized) {
+      this.bikeCameraPos.set(desiredCamX, desiredCamY, desiredCamZ);
+      this.bikeCameraInitialized = true;
+    } else {
+      this.bikeCameraPos.x = THREE.MathUtils.damp(this.bikeCameraPos.x, desiredCamX, 10, dt);
+      this.bikeCameraPos.y = THREE.MathUtils.damp(this.bikeCameraPos.y, desiredCamY, 10, dt);
+      this.bikeCameraPos.z = THREE.MathUtils.damp(this.bikeCameraPos.z, desiredCamZ, 10, dt);
+    }
+
+    this.trauma = Math.max(0, this.trauma - dt * 1.8);
+    this.bikeNearMissBurst = Math.max(0, this.bikeNearMissBurst - dt * 2.15);
+
+    const shakeFx = computeBikeCameraShake({
+      speed: this.bikeRideSpeed,
+      maxSpeed: 38.5,
+      boostActive,
+      elapsed: this.elapsedTotal,
+      trauma: this.trauma,
+      nearMissBurst: this.bikeNearMissBurst,
+      nearMissSide: this.bikeNearMissSide,
+      stumbleTimer: this.bikeStumbleTimer,
+    });
+    this.bikeShakeIntensity = shakeFx.intensity;
+    document.body.dataset.bikeShake = shakeFx.intensity.toFixed(2);
+
+    // Apply lateral/vertical camera shake in road-right / world-up frame so it feels authentic around bends
+    const roadRightX = -tan.z;
+    const roadRightZ = tan.x;
+    this.camera.position.set(
+      this.bikeCameraPos.x + roadRightX * shakeFx.offsetX,
+      this.bikeCameraPos.y + shakeFx.offsetY,
+      this.bikeCameraPos.z + roadRightZ * shakeFx.offsetX
+    );
+    this.camera.lookAt(ahead.x, ahead.y + 1.12, ahead.z);
+    this.camera.rotation.x += shakeFx.pitchRad;
+    this.camera.rotation.z -= this.bikeLeanAngle * 0.36 - shakeFx.rollRad;
+
+    const baseFov = boostActive
+      ? 79
+      : THREE.MathUtils.clamp(68 + (this.bikeRideSpeed / 38.5) * 8, 68, 77);
+    const targetFov = Math.min(88, baseFov + shakeFx.fovPunch);
+    if (Math.abs(this.camera.fov - targetFov) > 0.05) {
+      this.camera.fov = THREE.MathUtils.damp(this.camera.fov, targetFov, 5.2, dt);
+      this.camera.updateProjectionMatrix();
     }
 
     // Prioritize dodge cue & HUD threat kind for whichever hazard is closer ahead
@@ -3568,6 +3660,7 @@ export class SumathiValavuEngine {
     window.removeEventListener('mouseup', this.onMouseUp);
     window.removeEventListener('blur', this.onWindowBlur);
     window.removeEventListener('resize', this.onResize);
+    window.removeEventListener('orientationchange', this.onResize);
     document.removeEventListener('pointerlockchange', this.onPointerLockChange);
     document.removeEventListener('visibilitychange', this.onVisibilityChange);
     this.renderer.domElement.removeEventListener(
