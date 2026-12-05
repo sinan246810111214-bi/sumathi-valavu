@@ -109,16 +109,16 @@ const ABANDONED_CAR_TILT_Z = -0.075;
 const ABANDONED_CAR_TILT_X = 0.025;
 const CORPSE_CART_GLB_URL = 'https://files.catbox.moe/lotvw4.glb';
 const CORPSE_CART_TARGET_LENGTH_METERS = 3.15;
-const CORPSE_CART_METER = 835;
-const CORPSE_CART_LATERAL = 2.55;
+const CORPSE_CART_METER = 320;
+const CORPSE_CART_LATERAL = 2.6;
 const CORPSE_CART_YAW_OFFSET = 0.62;
 const CORPSE_CART_TILT_Z = 0.065;
 const CORPSE_CART_TILT_X = -0.02;
 const GUN_GLB_URL = 'https://files.catbox.moe/tamywp.glb';
-const GUN_PICKUP_METER = 320;
-const GUN_PICKUP_LATERAL = -2.15;
-const CART_AMMO_METER = CORPSE_CART_METER - 1.45;
-const CART_AMMO_LATERAL = CORPSE_CART_LATERAL - 1.55;
+const GUN_PICKUP_METER = CORPSE_CART_METER - 1.55;
+const GUN_PICKUP_LATERAL = 0.35;
+const CART_AMMO_METER = CORPSE_CART_METER + 1.25;
+const CART_AMMO_LATERAL = CORPSE_CART_LATERAL - 1.5;
 const NIGHT_FOG_DENSITY_BASE = 0.058;
 const NIGHT_ENV_INTENSITY = 0.05;
 const NIGHT_MOON_INTENSITY = 0.14;
@@ -1387,68 +1387,20 @@ export class SumathiValavuEngine {
 
   /**
    * Loads the custom 3D gun model (tamywp.glb) for BOTH:
-   * 1. The in-world roadside crate pickup at 320m (with subtle amber highlight, 0 loaded bullets)
+   * 1. The in-world fallen gun lying naturally flat on the wet road beside the 320m corpse cart (0 loaded bullets)
    * 2. The first-person right-hand viewmodel with forward-aligned barrel, sway, recoil & muzzle flash.
    */
   private loadCustomGunGlbModel(): void {
     document.body.dataset.gunModel = 'loading';
 
-    // 1. Roadside wooden crate + subtle glowing pickup rig at 320m
+    // 1. Fallen firearm lying directly on the wet asphalt beside the 320m corpse cart (no crate/pedestal/arcade ring)
     const gunWorldPt = roadToWorld(GUN_PICKUP_METER, GUN_PICKUP_LATERAL);
     const groundY = getGroundHeight(gunWorldPt.x, gunWorldPt.z);
-    const crateGeo = new THREE.BoxGeometry(0.76, 0.56, 0.58);
-    const crateMat = new THREE.MeshStandardMaterial({
-      map: this.textures.rubberBark,
-      color: 0x8c7054,
-      emissive: 0x1c140b,
-      emissiveIntensity: 0.25,
-      roughness: 0.86,
-      metalness: 0.05,
-    });
-    const crateMesh = new THREE.Mesh(crateGeo, crateMat);
-    crateMesh.position.set(gunWorldPt.x, groundY + 0.28, gunWorldPt.z);
-    crateMesh.rotation.y = 0.42;
-    crateMesh.castShadow = false;
-    crateMesh.receiveShadow = true;
-    crateMesh.frustumCulled = true;
-    this.scene.add(crateMesh);
-    this.gunCombatDisposables.geometries.push(crateGeo);
-    this.gunCombatDisposables.materials.push(crateMat);
 
     const gunPickupGroup = new THREE.Group();
     gunPickupGroup.name = 'CustomGunPickupProp';
-    const pickupBaseY = groundY + 0.68;
+    const pickupBaseY = groundY + 0.035;
     gunPickupGroup.position.set(gunWorldPt.x, pickupBaseY, gunWorldPt.z);
-
-    // Lightweight additive glow sprite instead of an extra PointLight (mobile GPU optimization)
-    const pickupHaloMat = new THREE.SpriteMaterial({
-      map: this.textures.fireflySprite,
-      color: 0xf6b95c,
-      transparent: true,
-      opacity: 0.78,
-      blending: THREE.AdditiveBlending,
-      depthWrite: false,
-    });
-    const pickupHaloSprite = new THREE.Sprite(pickupHaloMat);
-    pickupHaloSprite.scale.set(0.72, 0.72, 1);
-    pickupHaloSprite.position.set(0, 0.14, 0);
-    gunPickupGroup.add(pickupHaloSprite);
-    this.gunCombatDisposables.materials.push(pickupHaloMat);
-
-    const ringGeo = new THREE.RingGeometry(0.18, 0.24, 24);
-    const ringMat = new THREE.MeshBasicMaterial({
-      color: 0xf4c46b,
-      transparent: true,
-      opacity: 0.38,
-      side: THREE.DoubleSide,
-      depthWrite: false,
-    });
-    const ringMesh = new THREE.Mesh(ringGeo, ringMat);
-    ringMesh.rotation.x = -Math.PI / 2;
-    ringMesh.position.y = -0.1;
-    gunPickupGroup.add(ringMesh);
-    this.gunCombatDisposables.geometries.push(ringGeo);
-    this.gunCombatDisposables.materials.push(ringMat);
 
     this.scene.add(gunPickupGroup);
     this.gunPickupGroup = gunPickupGroup;
@@ -1456,10 +1408,10 @@ export class SumathiValavuEngine {
     this.world.interactables.push({
       id: 'pickup_custom_gun',
       kind: 'gun',
-      labelMl: 'പഴയ തോക്ക് എടുക്കുക / Pick up Gun [E]',
-      sublabelMl: 'ബുള്ളറ്റുകൾ ഇല്ല (0/0) — 3 സ്ഥലങ്ങളിൽ നിന്ന് 6 ബുള്ളറ്റുകൾ തേടുക',
-      position: new THREE.Vector3(gunWorldPt.x, pickupBaseY, gunWorldPt.z),
-      radius: 3.1,
+      labelMl: 'റോഡിൽ വീണുകിടക്കുന്ന തോക്ക് എടുക്കുക / Pick up Gun [E]',
+      sublabelMl: 'ശവവണ്ടിയിൽ നിന്ന് തെറിച്ചുവീണ തോക്ക് (0 ബുള്ളറ്റ്) — 3 സ്ഥലങ്ങളിൽ നിന്ന് 6 ബുള്ളറ്റുകൾ തേടുക',
+      position: new THREE.Vector3(gunWorldPt.x, pickupBaseY + 0.12, gunWorldPt.z),
+      radius: 3.2,
       mesh: gunPickupGroup,
       baseY: pickupBaseY,
       collected: false,
@@ -1595,8 +1547,8 @@ export class SumathiValavuEngine {
               pbr.aoMapIntensity = 0.35;
             }
             if (pbr.emissive && typeof pbr.emissive.setHex === 'function') {
-              pbr.emissive.setHex(0x3a2d1b);
-              pbr.emissiveIntensity = 0.38;
+              pbr.emissive.setHex(0x2c3038);
+              pbr.emissiveIntensity = 0.34;
             }
             mat.needsUpdate = true;
           }
@@ -1672,15 +1624,26 @@ export class SumathiValavuEngine {
         flashSprite.position.set(0, muzzleY, muzzleZ);
         muzzleLight.position.set(0, muzzleY, muzzleZ - 0.04);
 
-        const pickupScale = 0.54 / longestAxis;
+        // Lay the fallen firearm flat on its side directly on the wet road asphalt (as if flung from the 320m corpse cart)
+        const pickupScale = 0.56 / longestAxis;
         pickupClone.scale.setScalar(pickupScale);
         pickupClone.position.set(
           -rawCenter.x * pickupScale,
-          -rawCenter.y * pickupScale + 0.04,
+          -rawCenter.y * pickupScale,
           -rawCenter.z * pickupScale
         );
+        const flatHalfThickness =
+          Math.min(rawSize.x, rawSize.y, rawSize.z) * pickupScale * 0.52;
+        const groundedGunY = groundY + flatHalfThickness + 0.008;
+        gunPickupGroup.position.y = groundedGunY;
+        const gunItem = this.world.interactables.find((it) => it.id === 'pickup_custom_gun');
+        if (gunItem) {
+          gunItem.baseY = groundedGunY;
+          gunItem.position.y = groundedGunY + 0.12;
+        }
         const pickupPivot = new THREE.Group();
-        pickupPivot.rotation.set(0.18, 0.35, -0.1);
+        // Flat on the asphalt (X = PI/2 lays thin Z-axis flush against road), scattered naturally away from the cart
+        pickupPivot.rotation.set(Math.PI / 2, 0.03, 0.78);
         pickupPivot.add(pickupClone);
         gunPickupGroup.add(pickupPivot);
         this.gunPickupModelRoot = pickupClone;
@@ -1716,53 +1679,10 @@ export class SumathiValavuEngine {
    * Builds 3 risky 2-bullet metallic scavenging pickups (6 bullets total):
    * - Spot 1 (2 bullets): Beside the broken-down rusted vintage car (mip2vg.glb, 632m)
    * - Spot 2 (2 bullets): Hidden near the foggy haunted bend / Kavu shrine area (656m)
-   * - Spot 3 (2 bullets): Beside the weathered wooden crate next to the abandoned corpse cart
-   *   (lotvw4.glb, 835m) near the end of the road, with a subtle metallic glint that brightens under the flashlight.
+   * - Spot 3 (2 bullets): Spilled directly onto the wet road/shoulder beside the abandoned corpse cart
+   *   (lotvw4.glb, 320m), with a subtle metallic glint that catches the flashlight.
    */
   private buildBulletScavengePickups(): void {
-    // Weathered wooden crate resting beside the road-facing flank of the abandoned corpse cart (835m)
-    const cartCratePt = roadToWorld(CART_AMMO_METER, CART_AMMO_LATERAL);
-    const cartCrateGroundY = getGroundHeight(cartCratePt.x, cartCratePt.z);
-    const cartTan = getRoadTangent(CORPSE_CART_METER);
-    const cartCrateYaw = Math.atan2(cartTan.x, cartTan.z) + 0.34;
-
-    const cartCrateGroup = new THREE.Group();
-    cartCrateGroup.name = 'CorpseCartAmmoCrate';
-    cartCrateGroup.position.set(cartCratePt.x, cartCrateGroundY, cartCratePt.z);
-    cartCrateGroup.rotation.set(0.03, cartCrateYaw, -0.04);
-
-    const crateWoodMat = new THREE.MeshStandardMaterial({
-      map: this.textures.rubberBark,
-      color: 0x7b5f44,
-      emissive: 0x1a120a,
-      emissiveIntensity: 0.22,
-      roughness: 0.88,
-      metalness: 0.05,
-    });
-    const crateBoxGeo = new THREE.BoxGeometry(0.62, 0.42, 0.5);
-    const crateBox = new THREE.Mesh(crateBoxGeo, crateWoodMat);
-    crateBox.position.set(0, 0.21, 0);
-    crateBox.castShadow = !this.isSoftwareGl && this.graphicsQuality === 'high';
-    crateBox.receiveShadow = true;
-    crateBox.frustumCulled = true;
-
-    const crateSlatGeo = new THREE.BoxGeometry(0.64, 0.05, 0.48);
-    const crateSlat = new THREE.Mesh(crateSlatGeo, crateWoodMat);
-    crateSlat.position.set(0.18, 0.04, 0.34);
-    crateSlat.rotation.set(0.14, 0.38, -0.18);
-    crateSlat.castShadow = false;
-    crateSlat.receiveShadow = true;
-    crateSlat.frustumCulled = true;
-
-    cartCrateGroup.add(crateBox, crateSlat);
-    this.scene.add(cartCrateGroup);
-    cartCrateGroup.updateMatrixWorld(true);
-    const cartAmmoWorldPt = new THREE.Vector3(0, 0.5, 0).applyMatrix4(
-      cartCrateGroup.matrixWorld
-    );
-    this.gunCombatDisposables.geometries.push(crateBoxGeo, crateSlatGeo);
-    this.gunCombatDisposables.materials.push(crateWoodMat);
-
     const spots = [
       {
         id: 'ammo_spot_car',
@@ -1786,10 +1706,10 @@ export class SumathiValavuEngine {
         id: 'ammo_spot_cart',
         meter: CART_AMMO_METER,
         lateral: CART_AMMO_LATERAL,
-        overrideWorldPos: cartAmmoWorldPt,
+        overrideWorldPos: null as THREE.Vector3 | null,
         isCartSpot: true,
         labelMl: '2 ബുള്ളറ്റുകൾ എടുക്കുക / Pick up 2 Bullets [E]',
-        sublabelMl: 'ഉപേക്ഷിക്കപ്പെട്ട ശവവണ്ടിക്കരികിലെ പെട്ടിയിൽ നിന്ന് (+2 വെടിയുണ്ട)',
+        sublabelMl: 'ഉപേക്ഷിക്കപ്പെട്ട ശവവണ്ടിക്കരികിൽ റോഡിൽ നിന്ന് (+2 വെടിയുണ്ട)',
       },
     ];
 
@@ -2694,25 +2614,25 @@ export class SumathiValavuEngine {
 
     // Spawn player at 0m facing straight down the open wet road (or verification preview spot)
     if (this.previewCartMode && targetPhase === 'playing') {
-      const viewPt = roadToWorld(CORPSE_CART_METER - 6.0, 0.2);
-      const cartLookPt = roadToWorld(CORPSE_CART_METER - 0.5, CORPSE_CART_LATERAL - 0.65);
+      const viewPt = roadToWorld(CORPSE_CART_METER - 5.6, -0.45);
+      const cartLookPt = roadToWorld(CORPSE_CART_METER - 0.5, CORPSE_CART_LATERAL - 1.15);
       this.playerPos.set(viewPt.x, viewPt.y, viewPt.z);
-      this.playerMeter = CORPSE_CART_METER - 6.0;
+      this.playerMeter = CORPSE_CART_METER - 5.6;
       this.yaw = Math.atan2(
         -(cartLookPt.x - viewPt.x),
         -(cartLookPt.z - viewPt.z)
       );
-      this.pitch = -0.14;
+      this.pitch = -0.2;
     } else if (this.previewGunMode === 'pickup' && targetPhase === 'playing') {
-      const viewPt = roadToWorld(GUN_PICKUP_METER - 4.2, -0.45);
-      const gunLookPt = roadToWorld(GUN_PICKUP_METER, GUN_PICKUP_LATERAL);
+      const viewPt = roadToWorld(GUN_PICKUP_METER - 2.6, -0.45);
+      const gunLookPt = roadToWorld(GUN_PICKUP_METER + 0.4, GUN_PICKUP_LATERAL + 0.5);
       this.playerPos.set(viewPt.x, viewPt.y, viewPt.z);
-      this.playerMeter = GUN_PICKUP_METER - 4.2;
+      this.playerMeter = GUN_PICKUP_METER - 2.6;
       this.yaw = Math.atan2(
         -(gunLookPt.x - viewPt.x),
         -(gunLookPt.z - viewPt.z)
       );
-      this.pitch = -0.14;
+      this.pitch = -0.34;
     } else if (
       (this.previewGunMode === 'equipped' || this.previewGunMode === 'inspect') &&
       targetPhase === 'playing'
@@ -3519,8 +3439,8 @@ export class SumathiValavuEngine {
         continue;
       }
 
-      // Subtle floating hover + gentle spin so 3D pickups catch the flashlight beam
-      if (item.mesh && item.baseY !== undefined) {
+      // Keep the fallen road gun lying completely still and grounded; subtly hover smaller supply pickups
+      if (item.kind !== 'gun' && item.mesh && item.baseY !== undefined) {
         item.mesh.position.y = item.baseY + Math.sin(t * 2.5 + i * 1.3) * 0.045;
         item.mesh.rotation.y += dt * 1.1;
       }
@@ -5061,9 +4981,11 @@ export class SumathiValavuEngine {
     );
 
     // Motorcycle bright headlight beam & volumetric fog cone cutting through midnight fog
-    this.world.bikeHeadlightSpot.intensity = 82;
-    this.world.bikeHeadlightLight.intensity = 16;
-    (this.world.bikeHeadlightCone.material as THREE.MeshBasicMaterial).opacity = 0.34;
+    this.world.bikeHeadlightBulb.visible = true;
+    this.world.bikeHeadlightCone.visible = true;
+    this.world.bikeHeadlightSpot.intensity = 68;
+    this.world.bikeHeadlightLight.intensity = 1.6;
+    (this.world.bikeHeadlightCone.material as THREE.MeshBasicMaterial).opacity = 0.24;
     this.flashlight.intensity = 0;
 
     this.audio.updateBikeRev(Math.min(1, this.bikeRideSpeed / 38.5));
@@ -5394,10 +5316,12 @@ export class SumathiValavuEngine {
 
     // Headlight & taillight sputter erratically across the wet tar
     const flicker = Math.random() > 0.35 ? 1 : 0.15;
-    this.world.bikeHeadlightSpot.intensity = 65 * flicker;
-    this.world.bikeHeadlightLight.intensity = 12 * flicker;
+    this.world.bikeHeadlightBulb.visible = true;
+    this.world.bikeHeadlightCone.visible = true;
+    this.world.bikeHeadlightSpot.intensity = 52 * flicker;
+    this.world.bikeHeadlightLight.intensity = 1.4 * flicker;
     (this.world.bikeHeadlightCone.material as THREE.MeshBasicMaterial).opacity =
-      0.24 * flicker;
+      0.18 * flicker;
     rider.tailLightGlow.intensity = 5.5 * flicker;
 
     // Scatter bat flock upward into the dark canopy flapping wildly
@@ -5518,16 +5442,13 @@ export class SumathiValavuEngine {
   private updateEnvironmentFX(dt: number): void {
     const t = this.elapsedTotal;
 
-    // 0m Stalled Bike Headlight intermittent eerie flicker (steady bright beam while riding)
+    // 0m Broken/Stalled Bike stays dark with headlight off (no glaring orange reflection blob on wet road)
     if (this.phase !== 'riding_bike' && this.phase !== 'bike_crash') {
-      const bikeFlicker =
-        Math.sin(t * 11.4) * Math.sin(t * 3.1) > 0.72
-          ? 0.22
-          : 0.92 + Math.sin(t * 4.2) * 0.08;
-      this.world.bikeHeadlightLight.intensity = 12.0 * bikeFlicker;
-      this.world.bikeHeadlightSpot.intensity = 46.0 * bikeFlicker;
-      (this.world.bikeHeadlightCone.material as THREE.MeshBasicMaterial).opacity =
-        0.24 * bikeFlicker;
+      this.world.bikeHeadlightBulb.visible = false;
+      this.world.bikeHeadlightCone.visible = false;
+      this.world.bikeHeadlightLight.intensity = 0;
+      this.world.bikeHeadlightSpot.intensity = 0;
+      (this.world.bikeHeadlightCone.material as THREE.MeshBasicMaterial).opacity = 0;
     }
 
     // Dynamic thick horror fog density (thickens around 650m Kavu bend + when Sumathi is nearby)

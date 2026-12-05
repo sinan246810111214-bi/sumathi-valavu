@@ -794,6 +794,7 @@ function buildBrokenMotorcycle(
   const hlBulbMat = new THREE.MeshBasicMaterial({ color: 0xffd27a });
   const headlightBulb = new THREE.Mesh(hlBulbGeo, hlBulbMat);
   headlightBulb.position.set(0, 0.92, 0.92);
+  headlightBulb.visible = false;
   leanGroup.add(headlightBulb);
 
   const coneGeo = new THREE.ConeGeometry(1.35, 8.2, 24, 1, true);
@@ -803,7 +804,7 @@ function buildBrokenMotorcycle(
     color: 0xffc663,
     alphaMap: textures.beamGradient,
     transparent: true,
-    opacity: 0.24,
+    opacity: 0,
     side: THREE.DoubleSide,
     depthWrite: false,
     blending: THREE.AdditiveBlending,
@@ -811,17 +812,18 @@ function buildBrokenMotorcycle(
   const headlightCone = new THREE.Mesh(coneGeo, coneMat);
   headlightCone.position.set(0, 0.92, 0.95);
   headlightCone.rotation.x = 0.09;
+  headlightCone.visible = false;
   leanGroup.add(headlightCone);
 
-  // Soft warm headlamp bounce spill around the front tire & wet asphalt
-  const headlightLight = new THREE.PointLight(0xffb84d, 10.5, 18, 1.5);
+  // Warm headlamp bounce spill (off while bike is broken/parked at 0m; subtle while riding)
+  const headlightLight = new THREE.PointLight(0xffb84d, 0, 14, 1.8);
   headlightLight.position.set(0, 1.0, 1.85);
   leanGroup.add(headlightLight);
 
-  // Focused forward motorcycle headlight beam slicing through the thick dark fog
+  // Focused forward motorcycle headlight beam (turns on once repaired & riding)
   const headlightSpot = new THREE.SpotLight(
     0xffd996,
-    46,
+    0,
     56,
     Math.PI / 4.2,
     0.5,
