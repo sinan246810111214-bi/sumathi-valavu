@@ -4,9 +4,11 @@ import {
   ChevronLeft,
   ChevronRight,
   Crosshair,
+  Eye,
   Flashlight,
   FlashlightOff,
   Gamepad2,
+  Gauge,
   Hand,
   HeartPulse,
   Maximize2,
@@ -35,6 +37,7 @@ interface GameHudProps {
   onToggleTouchControls: () => void;
   onToggleFullscreen: () => void;
   onToggleInventory: () => void;
+  onToggleGraphicsQuality: () => void;
   onToggleMute: () => void;
   onTogglePause: () => void;
   onRestart: () => void;
@@ -42,6 +45,7 @@ interface GameHudProps {
   onLockPointer: () => void;
   onInteract: () => void;
   onReloadGun: () => void;
+  onInspectGun: () => void;
   onFireGun: () => void;
   onToggleGunEquip: () => void;
 }
@@ -122,6 +126,7 @@ export const GameHud: React.FC<GameHudProps> = ({
   onToggleTouchControls,
   onToggleFullscreen,
   onToggleInventory,
+  onToggleGraphicsQuality,
   onToggleMute,
   onTogglePause,
   onRestart,
@@ -129,6 +134,8 @@ export const GameHud: React.FC<GameHudProps> = ({
   onLockPointer,
   onInteract,
   onReloadGun,
+  onInspectGun,
+  onFireGun,
   onToggleGunEquip,
 }) => {
   const isPlaying = hud.phase === 'playing';
@@ -518,6 +525,42 @@ export const GameHud: React.FC<GameHudProps> = ({
         <button
           type="button"
           tabIndex={-1}
+          data-testid="graphics-quality-btn"
+          onClick={(e) => {
+            e.currentTarget.blur();
+            onToggleGraphicsQuality();
+          }}
+          aria-label={
+            hud.graphicsQuality === 'high'
+              ? 'ഗ്രാഫിക്സ്: ഹൈ — ലോ ആക്കാൻ ക്ലിക്ക് ചെയ്യുക'
+              : 'ഗ്രാഫിക്സ്: ലോ — ഹൈ ആക്കാൻ ക്ലിക്ക് ചെയ്യുക'
+          }
+          title={
+            hud.graphicsQuality === 'high'
+              ? 'Graphics: High (Switch to Low)'
+              : 'Graphics: Low (Switch to High)'
+          }
+          className={`relative ${utilBtnSize} rounded-lg flex items-center justify-center border transition-colors cursor-pointer ${
+            hud.graphicsQuality === 'low'
+              ? 'bg-emerald-500/20 border-emerald-400/65 text-emerald-200'
+              : 'bg-[#090d14]/75 border-white/15 text-[#d7d2c8] hover:border-amber-400/60 hover:text-amber-200'
+          }`}
+        >
+          <Gauge className="w-4 h-4" strokeWidth={2} />
+          <span
+            className={`absolute -top-1 -right-1 px-1 h-4 rounded-sm flex items-center justify-center font-mono-num text-[9px] font-bold ${
+              hud.graphicsQuality === 'low'
+                ? 'bg-emerald-400 text-[#07120c]'
+                : 'bg-[#1a2230] text-[#dce2eb] border border-white/20'
+            }`}
+          >
+            {hud.graphicsQuality === 'high' ? 'HI' : 'LO'}
+          </span>
+        </button>
+
+        <button
+          type="button"
+          tabIndex={-1}
           onClick={(e) => {
             e.currentTarget.blur();
             onToggleFullscreen();
@@ -611,8 +654,8 @@ export const GameHud: React.FC<GameHudProps> = ({
       {/* CENTER: Reticle & Compact Contextual Interact Trigger */}
       {isPlaying && !hud.activeClue && !hud.inventoryOpen && (
         <>
-          {/* Dynamic Focus Aim Reticle when gun is equipped (tightens when hiding/crouched, locks crimson on head) */}
-          {hud.hasGun && hud.gunEquipped ? (
+          {/* Dynamic Focus Aim Reticle when gun is equipped (hidden during close-up viewmodel inspection) */}
+          {hud.gunInspecting ? null : hud.hasGun && hud.gunEquipped ? (
             <div
               data-testid="gun-focus-reticle"
               data-focus={hud.aimFocus.toFixed(2)}
@@ -637,8 +680,25 @@ export const GameHud: React.FC<GameHudProps> = ({
                   : isSteady
                     ? 'bg-amber-300'
                     : 'bg-white/75';
+                const ringDiameter = Math.max(18, spread * 2 + 10);
+                const ringBorder = isHeadLock
+                  ? 'border-red-400/90 shadow-[0_0_12px_rgba(248,113,113,0.6)]'
+                  : isBodyLock
+                    ? 'border-amber-300/80'
+                    : isSteady
+                      ? 'border-emerald-300/60'
+                      : 'border-white/25';
                 return (
                   <div className="relative w-0 h-0 flex items-center justify-center">
+                    {/* Contracting steady-breath outer focus ring */}
+                    <span
+                      className={`absolute rounded-full border transition-all duration-100 ${ringBorder}`}
+                      style={{
+                        width: `${ringDiameter}px`,
+                        height: `${ringDiameter}px`,
+                        opacity: isSteady || isHeadLock || isBodyLock ? 0.9 : 0.45,
+                      }}
+                    />
                     {/* Center focus pip */}
                     <span
                       className={`absolute w-1.5 h-1.5 rounded-full transition-all duration-100 ${dotColor}`}
@@ -663,6 +723,15 @@ export const GameHud: React.FC<GameHudProps> = ({
                       className={`absolute h-[2px] w-2.5 transition-all duration-100 ${tickColor}`}
                       style={{ transform: `translateX(${spread + 5}px)` }}
                     />
+                    {/* Compact stealth headshot lock indicator directly beneath reticle */}
+                    {isHeadLock && isSteady && (
+                      <span
+                        className="absolute whitespace-nowrap font-mono-num text-[10px] font-bold tracking-wider text-red-300 hud-text-shadow"
+                        style={{ transform: `translateY(${spread + 20}px)` }}
+                      >
+                        HEADSHOT
+                      </span>
+                    )}
                   </div>
                 );
               })()}
@@ -849,30 +918,73 @@ export const GameHud: React.FC<GameHudProps> = ({
           </button>
 
           {hud.hasGun && (
-            <button
-              type="button"
-              tabIndex={-1}
-              data-testid="hud-reload-btn"
-              onClick={(e) => {
-                e.currentTarget.blur();
-                onReloadGun();
-              }}
-              aria-label="റീലോഡ് [R]"
-              title="റീലോഡ് [R]"
-              className={`h-11 px-3 rounded-lg border flex items-center gap-1.5 text-xs font-medium transition-colors cursor-pointer ${
-                hud.gunReloading
-                  ? 'bg-amber-400/25 border-amber-300 text-amber-200'
-                  : hud.ammoLoaded < hud.ammoMagCapacity && hud.ammoReserve > 0
-                    ? 'bg-amber-400/20 border-amber-400/65 text-amber-200 hover:bg-amber-400/30'
-                    : 'bg-[#090d14]/78 border-white/15 text-[#aeb8c7] hover:border-white/35'
-              }`}
-            >
-              <RotateCw
-                className={`w-4 h-4 ${hud.gunReloading ? 'animate-spin' : ''}`}
-                strokeWidth={2.1}
-              />
-              <span className="font-mono-num text-[11px]">[R]</span>
-            </button>
+            <>
+              <button
+                type="button"
+                tabIndex={-1}
+                data-testid="hud-inspect-btn"
+                onClick={(e) => {
+                  e.currentTarget.blur();
+                  onInspectGun();
+                }}
+                aria-label="തോക്ക് പരിശോധിക്കുക [V] / Inspect Gun [V]"
+                title="തോക്ക് പരിശോധിക്കുക [V] / Inspect Gun [V]"
+                className={`h-11 px-3 rounded-lg border flex items-center gap-1.5 text-xs font-medium transition-colors cursor-pointer ${
+                  hud.gunInspecting
+                    ? 'bg-amber-400/25 border-amber-300 text-amber-200'
+                    : 'bg-[#090d14]/78 border-white/15 text-[#aeb8c7] hover:border-amber-400/55 hover:text-amber-200'
+                }`}
+              >
+                <Eye className="w-4 h-4" strokeWidth={2.1} />
+                <span className="font-mono-num text-[11px]">[V]</span>
+              </button>
+
+              <button
+                type="button"
+                tabIndex={-1}
+                data-testid="hud-reload-btn"
+                onClick={(e) => {
+                  e.currentTarget.blur();
+                  onReloadGun();
+                }}
+                aria-label="റീലോഡ് [R]"
+                title="റീലോഡ് [R]"
+                className={`h-11 px-3 rounded-lg border flex items-center gap-1.5 text-xs font-medium transition-colors cursor-pointer ${
+                  hud.gunReloading
+                    ? 'bg-amber-400/25 border-amber-300 text-amber-200'
+                    : hud.ammoLoaded < hud.ammoMagCapacity && hud.ammoReserve > 0
+                      ? 'bg-amber-400/20 border-amber-400/65 text-amber-200 hover:bg-amber-400/30'
+                      : 'bg-[#090d14]/78 border-white/15 text-[#aeb8c7] hover:border-white/35'
+                }`}
+              >
+                <RotateCw
+                  className={`w-4 h-4 ${hud.gunReloading ? 'animate-spin' : ''}`}
+                  strokeWidth={2.1}
+                />
+                <span className="font-mono-num text-[11px]">[R]</span>
+              </button>
+
+              <button
+                type="button"
+                tabIndex={-1}
+                data-testid="hud-fire-btn"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  e.currentTarget.blur();
+                  onFireGun();
+                }}
+                aria-label="വെടിവെക്കുക [Space / Click]"
+                title="വെടിവെക്കുക [Space / Click]"
+                className={`h-11 px-3 rounded-lg border flex items-center gap-1.5 text-xs font-medium transition-colors cursor-pointer ${
+                  hud.ammoLoaded > 0
+                    ? 'bg-red-600/28 border-red-400/65 text-red-200 hover:bg-red-600/40'
+                    : 'bg-[#090d14]/78 border-white/15 text-[#7f8a9c]'
+                }`}
+              >
+                <Crosshair className="w-4 h-4" strokeWidth={2.1} />
+                <span className="font-mono-num text-[11px]">FIRE</span>
+              </button>
+            </>
           )}
         </div>
       )}

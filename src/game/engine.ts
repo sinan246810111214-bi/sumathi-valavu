@@ -32,6 +32,7 @@ import {
   computeCameraBobAndSway,
   computeCharacterGroundingTransform,
   computeGunAimFocus,
+  computeGunInspectTransform,
   computeMonsoonWeatherParams,
   computeReloadAmmo,
   computeVehicleGroundingTransform,
@@ -39,12 +40,15 @@ import {
   evaluateBikeAmbushEncounter,
   evaluateBikeBatEncounter,
   evaluateCorpseCartFlashlightTension,
+  evaluateGunshotEchoFlush,
   evaluateIllusionTrap,
   evaluateLandmarkJournalTriggers,
   evaluateStealthGunshot,
   evaluateSumathiBehavior,
   getObjectiveHint,
+  GUN_INSPECT_DURATION_SEC,
   GUN_MAGAZINE_CAPACITY,
+  isDarkHollowPickupRevealed,
   isStandardEscapeReached,
   ITEM_CATALOG,
   JOURNAL_CATALOG,
@@ -62,6 +66,7 @@ import type {
   DeathReason,
   EndingType,
   GamePhase,
+  GraphicsQuality,
   HudSnapshot,
   InteractPrompt,
   InventoryItemId,
@@ -82,6 +87,7 @@ const _moveDir = new THREE.Vector3();
 const _lookDir = new THREE.Vector3();
 const _tmpVec = new THREE.Vector3();
 const _tmpVec2 = new THREE.Vector3();
+const _centerNdc = new THREE.Vector2(0, 0);
 const _euler = new THREE.Euler(0, 0, 0, 'YXZ');
 const _nightBg = new THREE.Color(0x020306);
 const _dawnBg = new THREE.Color(0xd99b66);
@@ -111,6 +117,8 @@ const CORPSE_CART_TILT_X = -0.02;
 const GUN_GLB_URL = 'https://files.catbox.moe/tamywp.glb';
 const GUN_PICKUP_METER = 320;
 const GUN_PICKUP_LATERAL = -2.15;
+const CART_AMMO_METER = CORPSE_CART_METER - 1.45;
+const CART_AMMO_LATERAL = CORPSE_CART_LATERAL - 1.55;
 const NIGHT_FOG_DENSITY_BASE = 0.058;
 const NIGHT_ENV_INTENSITY = 0.05;
 const NIGHT_MOON_INTENSITY = 0.14;
@@ -220,6 +228,7 @@ export class SumathiValavuEngine {
   private lastTimestamp = 0;
   private elapsedTotal = 0;
   private hudSyncTimer = 0;
+  private renderFrameCount = 0;
 
   // Input state
   private keys = new Set<string>();
@@ -294,9 +303,11 @@ export class SumathiValavuEngine {
   private previewBikeRideMode = false;
   private previewCarMode = false;
   private previewCartMode = false;
-  private previewGunMode: 'none' | 'pickup' | 'equipped' = 'none';
+  private previewHollowMode = false;
+  private previewGunMode: 'none' | 'pickup' | 'equipped' | 'inspect' = 'none';
   private previewBikeStartMeter: number | null = null;
   private previewInitialFear: number | null = null;
+  private graphicsQuality: GraphicsQuality = 'high';
 
   // Abandoned vintage rusted roadside car near the haunted bend (632m)
   private abandonedCarGroup: THREE.Group | null = null;
@@ -326,6 +337,7 @@ export class SumathiValavuEngine {
   private gunMuzzleLight: THREE.PointLight | null = null;
   private gunMuzzleSprite: THREE.Sprite | null = null;
   private gunMuzzleSpriteMat: THREE.SpriteMaterial | null = null;
+  private gunViewMaterials: THREE.MeshStandardMaterial[] = [];
   private gunCombatDisposables: {
     geometries: THREE.BufferGeometry[];
     materials: THREE.Material[];
@@ -338,6 +350,7 @@ export class SumathiValavuEngine {
   private ammoLoaded = 0;
   private ammoReserve = 0;
   private gunReloadTimer = 0;
+  private gunInspectTimer = 0;
   private gunFireCooldown = 0;
   private gunRecoil = 0;
   private muzzleFlashTimer = 0;
@@ -352,6 +365,10 @@ export class SumathiValavuEngine {
   private enragedHuntTimer = 0;
   private lastGunshotEchoPos = new THREE.Vector3();
   private hasGunshotEchoTarget = false;
+  private cartAmmoPos = new THREE.Vector3();
+  private cartAmmoGlintMat: THREE.SpriteMaterial | null = null;
+  private cartAmmoRingMat: THREE.MeshBasicMaterial | null = null;
+  private cartAmmoLit = false;
 
   // Realistic 3D GLB Motorcycle state (wheels, manual steering, lean/tilt, ambushes, bats, crash)
   private bikeModelRoot: THREE.Object3D | null = null;
@@ -405,12 +422,14 @@ export class SumathiValavuEngine {
     this.container = container;
     this.onHudUpdate = onHudUpdate;
     this.isSoftwareGl = detectSoftwareWebGL();
-    this.isMobileDevice =
+    const hasTouchPointer =
       typeof window !== 'undefined' &&
       ((typeof window.matchMedia === 'function' &&
         window.matchMedia('(pointer: coarse)').matches) ||
-        (typeof navigator !== 'undefined' && navigator.maxTouchPoints > 0) ||
-        Math.min(window.innerWidth, window.innerHeight) < 768);
+        (typeof navigator !== 'undefined' && navigator.maxTouchPoints > 0));
+    this.isMobileDevice =
+      typeof window !== 'undefined' &&
+      (hasTouchPointer || Math.max(window.innerWidth, window.innerHeight) < 820);
     this.audio = new SumathiAudioEngine();
     const queryParams =
       typeof window !== 'undefined'
@@ -420,11 +439,31 @@ export class SumathiValavuEngine {
     this.previewBikeRideMode = queryParams?.get('previewBikeRide') === '1';
     this.previewCarMode = queryParams?.get('previewCar') === '1';
     this.previewCartMode = queryParams?.get('previewCart') === '1';
+    this.previewHollowMode = queryParams?.get('previewHollow') === '1';
     const rawPreviewGun = queryParams?.get('previewGun');
     if (rawPreviewGun === 'equipped') {
       this.previewGunMode = 'equipped';
+    } else if (rawPreviewGun === 'inspect') {
+      this.previewGunMode = 'inspect';
     } else if (rawPreviewGun === '1' || rawPreviewGun === 'pickup') {
       this.previewGunMode = 'pickup';
+    }
+    const rawQuality = queryParams?.get('quality');
+    let savedQuality: string | null = null;
+    try {
+      savedQuality =
+        typeof window !== 'undefined'
+          ? window.localStorage.getItem('sumathi_graphics_quality')
+          : null;
+    } catch {
+      savedQuality = null;
+    }
+    if (rawQuality === 'low' || rawQuality === 'high') {
+      this.graphicsQuality = rawQuality;
+    } else if (savedQuality === 'low' || savedQuality === 'high') {
+      this.graphicsQuality = savedQuality;
+    } else {
+      this.graphicsQuality = this.isMobileDevice ? 'low' : 'high';
     }
     const rawBikeMeter = queryParams?.get('previewBikeMeter');
     if (rawBikeMeter !== null && rawBikeMeter !== '') {
@@ -445,7 +484,7 @@ export class SumathiValavuEngine {
       }
     }
 
-    // Renderer setup following Three.js, Mobile GPU & Software-WebGL guidelines
+    // Renderer setup following Three.js, Mobile GPU & Software-WebGL guidelines (DPR strictly capped <= 1.5)
     this.renderer = new THREE.WebGLRenderer({
       antialias: !this.isSoftwareGl && !this.isMobileDevice,
       powerPreference: 'high-performance',
@@ -453,9 +492,9 @@ export class SumathiValavuEngine {
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.0;
-    const maxDpr = this.isSoftwareGl ? 1 : this.isMobileDevice ? 1.35 : 2;
+    const maxDpr = this.isSoftwareGl || this.graphicsQuality === 'low' ? 1 : 1.5;
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, maxDpr));
-    this.renderer.shadowMap.enabled = !this.isSoftwareGl;
+    this.renderer.shadowMap.enabled = !this.isSoftwareGl && this.graphicsQuality === 'high';
     this.renderer.shadowMap.type = THREE.PCFShadowMap;
 
     const width = container.clientWidth || window.innerWidth;
@@ -496,7 +535,7 @@ export class SumathiValavuEngine {
     );
     this.scene.add(this.hemiLight);
 
-    // Player Hand-Held Flashlight (Focused beam piercing thick midnight fog)
+    // Player Hand-Held Flashlight (Sole real-time shadow caster with lightweight shadow map)
     this.flashlight = new THREE.SpotLight(
       0xfff1d6,
       FLASHLIGHT_MAX_INTENSITY,
@@ -505,7 +544,7 @@ export class SumathiValavuEngine {
       0.48,
       1.1
     );
-    this.flashlight.castShadow = !this.isSoftwareGl;
+    this.flashlight.castShadow = !this.isSoftwareGl && this.graphicsQuality === 'high';
     if (!this.isSoftwareGl) {
       const shadowRes = this.isMobileDevice ? 512 : 1024;
       this.flashlight.shadow.mapSize.set(shadowRes, shadowRes);
@@ -523,11 +562,11 @@ export class SumathiValavuEngine {
     this.flashlightMesh = this.buildHandheldTorchProp();
     this.camera.add(this.flashlightMesh);
 
-    // Procedural Textures & World
+    // Procedural Textures & World (capped anisotropy for smooth mobile GPU performance)
     this.textures = createProceduralTextures(
-      this.isMobileDevice
-        ? Math.min(4, this.renderer.capabilities.getMaxAnisotropy())
-        : this.renderer.capabilities.getMaxAnisotropy()
+      this.isMobileDevice || this.graphicsQuality === 'low'
+        ? 1
+        : Math.min(2, this.renderer.capabilities.getMaxAnisotropy())
     );
     this.world = buildSumathiWorld(this.scene, this.textures);
     this.setupSumathiCombatHitboxes();
@@ -537,8 +576,9 @@ export class SumathiValavuEngine {
     this.loadCorpseCartGlbModel();
     this.loadCustomGunGlbModel();
     this.buildBulletScavengePickups();
+    this.optimizeStaticSceneMeshes();
 
-    // Post-processing (GPU only; half-res bloom on mobile for smooth 60 FPS)
+    // Post-processing (GPU High quality only; bypassed automatically in Low quality / Software WebGL)
     if (!this.isSoftwareGl) {
       this.composer = new EffectComposer(this.renderer);
       this.composer.addPass(new RenderPass(this.scene, this.camera));
@@ -562,6 +602,7 @@ export class SumathiValavuEngine {
       this.renderer.compile(this.scene, this.camera);
     }
 
+    this.applyGraphicsQualitySettings();
     this.resetWorldState('title');
     this.bindEvents();
     this.syncBodyState();
@@ -569,6 +610,70 @@ export class SumathiValavuEngine {
 
     this.lastTimestamp = performance.now();
     this.startLoop();
+  }
+
+  private optimizeStaticSceneMeshes(): void {
+    this.scene.traverse((obj) => {
+      const mesh = obj as THREE.Mesh & { isSkinnedMesh?: boolean; isInstancedMesh?: boolean };
+      if (!mesh.isMesh) return;
+      if (!mesh.isSkinnedMesh) {
+        mesh.frustumCulled = true;
+      }
+      if (mesh.isInstancedMesh) {
+        mesh.castShadow = false;
+        mesh.receiveShadow = false;
+      }
+    });
+  }
+
+  private optimizeLoadedTexture(
+    tex: THREE.Texture | null | undefined,
+    isSrgb = false
+  ): void {
+    if (!tex) return;
+    if (isSrgb) {
+      tex.colorSpace = THREE.SRGBColorSpace;
+    }
+    const lowBudget = this.isMobileDevice || this.graphicsQuality === 'low';
+    tex.anisotropy = lowBudget
+      ? 1
+      : Math.min(2, this.renderer.capabilities.getMaxAnisotropy());
+    if (lowBudget) {
+      tex.generateMipmaps = false;
+      tex.minFilter = THREE.LinearFilter;
+    }
+    if (tex.image) {
+      tex.needsUpdate = true;
+    }
+  }
+
+  private applyGraphicsQualitySettings(): void {
+    const isLow = this.graphicsQuality === 'low';
+    const maxDpr = this.isSoftwareGl || isLow ? 1 : 1.5;
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, maxDpr));
+
+    const shadowsOn = !this.isSoftwareGl && !isLow;
+    this.renderer.shadowMap.enabled = shadowsOn;
+    this.renderer.shadowMap.needsUpdate = true;
+    this.flashlight.castShadow = shadowsOn;
+
+    // Reduce particle draw budget in Low quality mode for mobile frame pacing
+    if (this.world?.rainPoints) {
+      const maxRain = this.world.rainVelocities.length;
+      this.world.rainPoints.geometry.setDrawRange(
+        0,
+        isLow ? Math.min(110, maxRain) : maxRain
+      );
+    }
+    if (this.world?.mistPoints) {
+      const maxMist = this.world.mistSpeeds.length;
+      this.world.mistPoints.geometry.setDrawRange(
+        0,
+        isLow ? Math.min(110, maxMist) : maxMist
+      );
+    }
+
+    document.body.dataset.graphicsQuality = this.graphicsQuality;
   }
 
   private createEmptyStats(): RunStats {
@@ -631,14 +736,14 @@ export class SumathiValavuEngine {
         }
 
         const model = gltf.scene;
-        const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
         let meshCount = 0;
 
         model.traverse((child) => {
           const mesh = child as THREE.Mesh;
           if (!mesh.isMesh) return;
           meshCount++;
-          mesh.castShadow = !this.isSoftwareGl;
+          mesh.frustumCulled = true;
+          mesh.castShadow = !this.isSoftwareGl && this.graphicsQuality === 'high';
           mesh.receiveShadow = true;
 
           const mats = Array.isArray(mesh.material)
@@ -659,20 +764,12 @@ export class SumathiValavuEngine {
             if ('fog' in pbr) {
               pbr.fog = true;
             }
-            if (pbr.map) {
-              pbr.map.colorSpace = THREE.SRGBColorSpace;
-              pbr.map.anisotropy = maxAniso;
-              pbr.map.needsUpdate = true;
-            }
-            if (pbr.emissiveMap) {
-              pbr.emissiveMap.colorSpace = THREE.SRGBColorSpace;
-              pbr.emissiveMap.anisotropy = maxAniso;
-              pbr.emissiveMap.needsUpdate = true;
-            }
-            if (pbr.normalMap) pbr.normalMap.anisotropy = maxAniso;
-            if (pbr.roughnessMap) pbr.roughnessMap.anisotropy = maxAniso;
-            if (pbr.metalnessMap) pbr.metalnessMap.anisotropy = maxAniso;
-            if (pbr.aoMap) pbr.aoMap.anisotropy = maxAniso;
+            this.optimizeLoadedTexture(pbr.map, true);
+            this.optimizeLoadedTexture(pbr.emissiveMap, true);
+            this.optimizeLoadedTexture(pbr.normalMap, false);
+            this.optimizeLoadedTexture(pbr.roughnessMap, false);
+            this.optimizeLoadedTexture(pbr.metalnessMap, false);
+            this.optimizeLoadedTexture(pbr.aoMap, false);
             mat.needsUpdate = true;
           }
         });
@@ -926,8 +1023,6 @@ export class SumathiValavuEngine {
         }
 
         const model = gltf.scene;
-        const rawAniso = this.renderer.capabilities.getMaxAnisotropy();
-        const maxAniso = this.isMobileDevice ? Math.min(4, rawAniso) : rawAniso;
         let meshCount = 0;
         const studioPlanesToStrip: THREE.Object3D[] = [];
 
@@ -954,7 +1049,8 @@ export class SumathiValavuEngine {
           const mesh = child as THREE.Mesh;
           if (!mesh.isMesh) return;
           meshCount++;
-          mesh.castShadow = !this.isSoftwareGl;
+          mesh.frustumCulled = true;
+          mesh.castShadow = !this.isSoftwareGl && this.graphicsQuality === 'high';
           mesh.receiveShadow = true;
 
           const mats = Array.isArray(mesh.material)
@@ -976,7 +1072,6 @@ export class SumathiValavuEngine {
               pbr.fog = true;
             }
             // Calibrate glTF metallic-roughness for weathered rusted iron in a dark scene without IBL
-            // (glTF defaults metallicFactor=1.0 when omitted, which renders pure black without an envMap)
             if (typeof pbr.metalness === 'number') {
               pbr.metalness = Math.min(pbr.metalness, 0.18);
             }
@@ -986,20 +1081,12 @@ export class SumathiValavuEngine {
             if (pbr.aoMap && typeof pbr.aoMapIntensity === 'number') {
               pbr.aoMapIntensity = 0.48;
             }
-            if (pbr.map) {
-              pbr.map.colorSpace = THREE.SRGBColorSpace;
-              pbr.map.anisotropy = maxAniso;
-              pbr.map.needsUpdate = true;
-            }
-            if (pbr.emissiveMap) {
-              pbr.emissiveMap.colorSpace = THREE.SRGBColorSpace;
-              pbr.emissiveMap.anisotropy = maxAniso;
-              pbr.emissiveMap.needsUpdate = true;
-            }
-            if (pbr.normalMap) pbr.normalMap.anisotropy = maxAniso;
-            if (pbr.roughnessMap) pbr.roughnessMap.anisotropy = maxAniso;
-            if (pbr.metalnessMap) pbr.metalnessMap.anisotropy = maxAniso;
-            if (pbr.aoMap) pbr.aoMap.anisotropy = maxAniso;
+            this.optimizeLoadedTexture(pbr.map, true);
+            this.optimizeLoadedTexture(pbr.emissiveMap, true);
+            this.optimizeLoadedTexture(pbr.normalMap, false);
+            this.optimizeLoadedTexture(pbr.roughnessMap, false);
+            this.optimizeLoadedTexture(pbr.metalnessMap, false);
+            this.optimizeLoadedTexture(pbr.aoMap, false);
             mat.needsUpdate = true;
           }
         });
@@ -1176,15 +1263,14 @@ export class SumathiValavuEngine {
         }
 
         const model = gltf.scene;
-        const rawAniso = this.renderer.capabilities.getMaxAnisotropy();
-        const maxAniso = this.isMobileDevice ? Math.min(4, rawAniso) : rawAniso;
         let meshCount = 0;
 
         model.traverse((child) => {
           const mesh = child as THREE.Mesh;
           if (!mesh.isMesh) return;
           meshCount++;
-          mesh.castShadow = !this.isSoftwareGl;
+          mesh.frustumCulled = true;
+          mesh.castShadow = !this.isSoftwareGl && this.graphicsQuality === 'high';
           mesh.receiveShadow = true;
 
           const mats = Array.isArray(mesh.material)
@@ -1211,22 +1297,18 @@ export class SumathiValavuEngine {
               pbr.roughness = THREE.MathUtils.clamp(pbr.roughness, 0.65, 0.92);
             }
             if (pbr.aoMap && typeof pbr.aoMapIntensity === 'number') {
-              pbr.aoMapIntensity = 0.5;
+              pbr.aoMapIntensity = 0.32;
             }
-            if (pbr.map) {
-              pbr.map.colorSpace = THREE.SRGBColorSpace;
-              pbr.map.anisotropy = maxAniso;
-              pbr.map.needsUpdate = true;
+            if (pbr.emissive && typeof pbr.emissive.setHex === 'function') {
+              pbr.emissive.setHex(0x2d261d);
+              pbr.emissiveIntensity = 0.28;
             }
-            if (pbr.emissiveMap) {
-              pbr.emissiveMap.colorSpace = THREE.SRGBColorSpace;
-              pbr.emissiveMap.anisotropy = maxAniso;
-              pbr.emissiveMap.needsUpdate = true;
-            }
-            if (pbr.normalMap) pbr.normalMap.anisotropy = maxAniso;
-            if (pbr.roughnessMap) pbr.roughnessMap.anisotropy = maxAniso;
-            if (pbr.metalnessMap) pbr.metalnessMap.anisotropy = maxAniso;
-            if (pbr.aoMap) pbr.aoMap.anisotropy = maxAniso;
+            this.optimizeLoadedTexture(pbr.map, true);
+            this.optimizeLoadedTexture(pbr.emissiveMap, true);
+            this.optimizeLoadedTexture(pbr.normalMap, false);
+            this.optimizeLoadedTexture(pbr.roughnessMap, false);
+            this.optimizeLoadedTexture(pbr.metalnessMap, false);
+            this.optimizeLoadedTexture(pbr.aoMap, false);
             mat.needsUpdate = true;
           }
         });
@@ -1316,16 +1398,19 @@ export class SumathiValavuEngine {
     const groundY = getGroundHeight(gunWorldPt.x, gunWorldPt.z);
     const crateGeo = new THREE.BoxGeometry(0.76, 0.56, 0.58);
     const crateMat = new THREE.MeshStandardMaterial({
-      map: this.textures.wood,
-      color: 0x6f5741,
-      roughness: 0.88,
+      map: this.textures.rubberBark,
+      color: 0x8c7054,
+      emissive: 0x1c140b,
+      emissiveIntensity: 0.25,
+      roughness: 0.86,
       metalness: 0.05,
     });
     const crateMesh = new THREE.Mesh(crateGeo, crateMat);
     crateMesh.position.set(gunWorldPt.x, groundY + 0.28, gunWorldPt.z);
     crateMesh.rotation.y = 0.42;
-    crateMesh.castShadow = !this.isSoftwareGl;
+    crateMesh.castShadow = false;
     crateMesh.receiveShadow = true;
+    crateMesh.frustumCulled = true;
     this.scene.add(crateMesh);
     this.gunCombatDisposables.geometries.push(crateGeo);
     this.gunCombatDisposables.materials.push(crateMat);
@@ -1335,16 +1420,26 @@ export class SumathiValavuEngine {
     const pickupBaseY = groundY + 0.68;
     gunPickupGroup.position.set(gunWorldPt.x, pickupBaseY, gunWorldPt.z);
 
-    // Subtle warm golden-amber highlight around the dropped gun so players notice it in the dark
-    const pickupLight = new THREE.PointLight(0xf6b95c, 1.35, 5.2, 1.9);
-    pickupLight.position.set(0, 0.25, 0);
-    gunPickupGroup.add(pickupLight);
+    // Lightweight additive glow sprite instead of an extra PointLight (mobile GPU optimization)
+    const pickupHaloMat = new THREE.SpriteMaterial({
+      map: this.textures.fireflySprite,
+      color: 0xf6b95c,
+      transparent: true,
+      opacity: 0.78,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    const pickupHaloSprite = new THREE.Sprite(pickupHaloMat);
+    pickupHaloSprite.scale.set(0.72, 0.72, 1);
+    pickupHaloSprite.position.set(0, 0.14, 0);
+    gunPickupGroup.add(pickupHaloSprite);
+    this.gunCombatDisposables.materials.push(pickupHaloMat);
 
     const ringGeo = new THREE.RingGeometry(0.18, 0.24, 24);
     const ringMat = new THREE.MeshBasicMaterial({
       color: 0xf4c46b,
       transparent: true,
-      opacity: 0.35,
+      opacity: 0.38,
       side: THREE.DoubleSide,
       depthWrite: false,
     });
@@ -1378,11 +1473,6 @@ export class SumathiValavuEngine {
     this.camera.add(gunViewGroup);
     this.gunViewGroup = gunViewGroup;
 
-    // Subtle close-range metallic glint fill so the dark steel gun reads crisply in first-person
-    const viewFillLight = new THREE.PointLight(0xaec4e8, 0.55, 1.4, 2.0);
-    viewFillLight.position.set(-0.08, 0.2, 0.22);
-    gunViewGroup.add(viewFillLight);
-
     // Muzzle flash point light & radial additive flash sprite at the barrel tip (-Z forward)
     const flashCanvas = document.createElement('canvas');
     flashCanvas.width = 128;
@@ -1399,6 +1489,8 @@ export class SumathiValavuEngine {
     }
     const flashTex = new THREE.CanvasTexture(flashCanvas);
     flashTex.colorSpace = THREE.SRGBColorSpace;
+    flashTex.generateMipmaps = false;
+    flashTex.minFilter = THREE.LinearFilter;
     const flashMat = new THREE.SpriteMaterial({
       map: flashTex,
       color: 0xffd27a,
@@ -1434,17 +1526,20 @@ export class SumathiValavuEngine {
         }
 
         const rawModel = gltf.scene;
-        const rawAniso = this.renderer.capabilities.getMaxAnisotropy();
-        const maxAniso = this.isMobileDevice ? Math.min(4, rawAniso) : rawAniso;
         let meshCount = 0;
 
+        rawModel.updateMatrixWorld(true);
+        const rawBox = new THREE.Box3().setFromObject(rawModel);
+        const rawSize = rawBox.getSize(new THREE.Vector3());
+        const rawCenter = rawBox.getCenter(new THREE.Vector3());
+        const longestAxis = Math.max(rawSize.x, rawSize.y, rawSize.z, 0.001);
+
+        // Optimize textures once across the shared GLB before creating the pickup clone
+        const seenTextures = new Set<THREE.Texture>();
         rawModel.traverse((child) => {
           const mesh = child as THREE.Mesh;
           if (!mesh.isMesh) return;
           meshCount++;
-          mesh.castShadow = !this.isSoftwareGl;
-          mesh.receiveShadow = true;
-
           const mats = Array.isArray(mesh.material)
             ? mesh.material
             : mesh.material
@@ -1458,41 +1553,105 @@ export class SumathiValavuEngine {
               roughnessMap?: THREE.Texture | null;
               metalnessMap?: THREE.Texture | null;
               emissiveMap?: THREE.Texture | null;
+              aoMap?: THREE.Texture | null;
             };
+            const opt = (tex: THREE.Texture | null | undefined, isSrgb: boolean) => {
+              if (!tex || seenTextures.has(tex)) return;
+              seenTextures.add(tex);
+              this.optimizeLoadedTexture(tex, isSrgb);
+            };
+            opt(pbr.map, true);
+            opt(pbr.emissiveMap, true);
+            opt(pbr.normalMap, false);
+            opt(pbr.roughnessMap, false);
+            opt(pbr.metalnessMap, false);
+            opt(pbr.aoMap, false);
+          }
+        });
+
+        // Clone for the glowing in-world roadside crate pickup prop (fog-aware world lighting)
+        const pickupClone = rawModel.clone(true);
+        pickupClone.traverse((child) => {
+          const mesh = child as THREE.Mesh;
+          if (!mesh.isMesh) return;
+          mesh.frustumCulled = true;
+          mesh.castShadow = false;
+          mesh.receiveShadow = false;
+          const mats = Array.isArray(mesh.material)
+            ? mesh.material
+            : mesh.material
+              ? [mesh.material]
+              : [];
+          for (const mat of mats) {
+            const pbr = mat as THREE.MeshStandardMaterial;
             if ('fog' in pbr) pbr.fog = true;
-            // Calibrate vintage gunmetal PBR so blued steel & wood grip stay crisp under night lighting
             if (typeof pbr.metalness === 'number') {
-              pbr.metalness = Math.min(pbr.metalness, 0.36);
+              pbr.metalness = Math.min(pbr.metalness, 0.28);
             }
             if (typeof pbr.roughness === 'number') {
-              pbr.roughness = THREE.MathUtils.clamp(pbr.roughness, 0.38, 0.72);
+              pbr.roughness = THREE.MathUtils.clamp(pbr.roughness, 0.36, 0.72);
             }
-            if (pbr.map) {
-              pbr.map.colorSpace = THREE.SRGBColorSpace;
-              pbr.map.anisotropy = maxAniso;
-              pbr.map.needsUpdate = true;
+            if (pbr.aoMap && typeof pbr.aoMapIntensity === 'number') {
+              pbr.aoMapIntensity = 0.35;
             }
-            if (pbr.emissiveMap) {
-              pbr.emissiveMap.colorSpace = THREE.SRGBColorSpace;
-              pbr.emissiveMap.anisotropy = maxAniso;
-              pbr.emissiveMap.needsUpdate = true;
+            if (pbr.emissive && typeof pbr.emissive.setHex === 'function') {
+              pbr.emissive.setHex(0x3a2d1b);
+              pbr.emissiveIntensity = 0.38;
             }
-            if (pbr.normalMap) pbr.normalMap.anisotropy = maxAniso;
-            if (pbr.roughnessMap) pbr.roughnessMap.anisotropy = maxAniso;
-            if (pbr.metalnessMap) pbr.metalnessMap.anisotropy = maxAniso;
             mat.needsUpdate = true;
           }
         });
 
-        rawModel.updateMatrixWorld(true);
-        const rawBox = new THREE.Box3().setFromObject(rawModel);
-        const rawSize = rawBox.getSize(new THREE.Vector3());
-        const rawCenter = rawBox.getCenter(new THREE.Vector3());
-        const longestAxis = Math.max(rawSize.x, rawSize.y, rawSize.z, 0.001);
+        // Dedicated cloned material(s) once at load time for the first-person viewmodel (zero per-frame allocations)
+        const viewMatCache = new Map<THREE.Material, THREE.Material>();
+        this.gunViewMaterials = [];
+        rawModel.traverse((child) => {
+          const mesh = child as THREE.Mesh;
+          if (!mesh.isMesh) return;
+          // Camera-attached viewmodel must never frustum-cull during close-up inspect rotations
+          mesh.frustumCulled = false;
+          mesh.castShadow = false;
+          mesh.receiveShadow = false;
 
-        // Normalize first-person viewmodel: scale length to 0.46m and rotate +PI/2 around Y
-        // so the +X barrel/muzzle points cleanly straight forward along camera -Z
-        const viewScale = 0.46 / longestAxis;
+          const cloneViewMat = (mat: THREE.Material): THREE.Material => {
+            const existing = viewMatCache.get(mat);
+            if (existing) return existing;
+            const cloned = mat.clone();
+            const pbr = cloned as THREE.MeshStandardMaterial;
+            if ('fog' in pbr) pbr.fog = false;
+            if (pbr.color && typeof pbr.color.setHex === 'function') {
+              pbr.color.setHex(pbr.map ? 0xffffff : 0xcbd4e0);
+            }
+            if (typeof pbr.metalness === 'number') {
+              pbr.metalness = Math.min(pbr.metalness, 0.22);
+            }
+            if (typeof pbr.roughness === 'number') {
+              pbr.roughness = THREE.MathUtils.clamp(pbr.roughness, 0.36, 0.64);
+            }
+            if (pbr.aoMap && typeof pbr.aoMapIntensity === 'number') {
+              pbr.aoMapIntensity = 0.22;
+            }
+            if (pbr.emissive && typeof pbr.emissive.setHex === 'function') {
+              // Subtle dark steel ambient lift so gunmetal silhouette & ornate details read clearly in horror night lighting without pale washout
+              pbr.emissive.setHex(0x282f3a);
+              pbr.emissiveIntensity = 0.42;
+              this.gunViewMaterials.push(pbr);
+            }
+            cloned.needsUpdate = true;
+            viewMatCache.set(mat, cloned);
+            this.gunCombatDisposables.materials.push(cloned);
+            return cloned;
+          };
+
+          if (Array.isArray(mesh.material)) {
+            mesh.material = mesh.material.map(cloneViewMat);
+          } else if (mesh.material) {
+            mesh.material = cloneViewMat(mesh.material);
+          }
+        });
+
+        // Normalize first-person viewmodel: scale length to 0.48m and align barrel cleanly straight forward along camera -Z
+        const viewScale = 0.48 / longestAxis;
         const viewPivot = new THREE.Group();
         viewPivot.name = 'GunViewmodelPivot';
         rawModel.scale.setScalar(viewScale);
@@ -1513,8 +1672,6 @@ export class SumathiValavuEngine {
         flashSprite.position.set(0, muzzleY, muzzleZ);
         muzzleLight.position.set(0, muzzleY, muzzleZ - 0.04);
 
-        // Clone for the glowing in-world roadside crate pickup prop
-        const pickupClone = rawModel.clone(true);
         const pickupScale = 0.54 / longestAxis;
         pickupClone.scale.setScalar(pickupScale);
         pickupClone.position.set(
@@ -1527,6 +1684,13 @@ export class SumathiValavuEngine {
         pickupPivot.add(pickupClone);
         gunPickupGroup.add(pickupPivot);
         this.gunPickupModelRoot = pickupClone;
+
+        if (this.phase === 'playing') {
+          if (this.previewGunMode === 'inspect') {
+            this.gunInspectTimer = GUN_INSPECT_DURATION_SEC * 0.64;
+          }
+          this.updateCameraAndTorchTransform(0.016);
+        }
 
         document.body.dataset.gunModel = 'loaded';
         document.body.dataset.gunMeta = JSON.stringify({
@@ -1550,16 +1714,62 @@ export class SumathiValavuEngine {
 
   /**
    * Builds 3 risky 2-bullet metallic scavenging pickups (6 bullets total):
-   * - Spot 1 (2 bullets): Beside the broken-down rusted vintage car (632m)
-   * - Spot 2 (2 bullets): Near the foggy haunted bend / Kavu shrine area (656m)
-   * - Spot 3 (2 bullets): Right beside the abandoned wooden corpse cart (835m)
+   * - Spot 1 (2 bullets): Beside the broken-down rusted vintage car (mip2vg.glb, 632m)
+   * - Spot 2 (2 bullets): Hidden near the foggy haunted bend / Kavu shrine area (656m)
+   * - Spot 3 (2 bullets): Beside the weathered wooden crate next to the abandoned corpse cart
+   *   (lotvw4.glb, 835m) near the end of the road, with a subtle metallic glint that brightens under the flashlight.
    */
   private buildBulletScavengePickups(): void {
+    // Weathered wooden crate resting beside the road-facing flank of the abandoned corpse cart (835m)
+    const cartCratePt = roadToWorld(CART_AMMO_METER, CART_AMMO_LATERAL);
+    const cartCrateGroundY = getGroundHeight(cartCratePt.x, cartCratePt.z);
+    const cartTan = getRoadTangent(CORPSE_CART_METER);
+    const cartCrateYaw = Math.atan2(cartTan.x, cartTan.z) + 0.34;
+
+    const cartCrateGroup = new THREE.Group();
+    cartCrateGroup.name = 'CorpseCartAmmoCrate';
+    cartCrateGroup.position.set(cartCratePt.x, cartCrateGroundY, cartCratePt.z);
+    cartCrateGroup.rotation.set(0.03, cartCrateYaw, -0.04);
+
+    const crateWoodMat = new THREE.MeshStandardMaterial({
+      map: this.textures.rubberBark,
+      color: 0x7b5f44,
+      emissive: 0x1a120a,
+      emissiveIntensity: 0.22,
+      roughness: 0.88,
+      metalness: 0.05,
+    });
+    const crateBoxGeo = new THREE.BoxGeometry(0.62, 0.42, 0.5);
+    const crateBox = new THREE.Mesh(crateBoxGeo, crateWoodMat);
+    crateBox.position.set(0, 0.21, 0);
+    crateBox.castShadow = !this.isSoftwareGl && this.graphicsQuality === 'high';
+    crateBox.receiveShadow = true;
+    crateBox.frustumCulled = true;
+
+    const crateSlatGeo = new THREE.BoxGeometry(0.64, 0.05, 0.48);
+    const crateSlat = new THREE.Mesh(crateSlatGeo, crateWoodMat);
+    crateSlat.position.set(0.18, 0.04, 0.34);
+    crateSlat.rotation.set(0.14, 0.38, -0.18);
+    crateSlat.castShadow = false;
+    crateSlat.receiveShadow = true;
+    crateSlat.frustumCulled = true;
+
+    cartCrateGroup.add(crateBox, crateSlat);
+    this.scene.add(cartCrateGroup);
+    cartCrateGroup.updateMatrixWorld(true);
+    const cartAmmoWorldPt = new THREE.Vector3(0, 0.5, 0).applyMatrix4(
+      cartCrateGroup.matrixWorld
+    );
+    this.gunCombatDisposables.geometries.push(crateBoxGeo, crateSlatGeo);
+    this.gunCombatDisposables.materials.push(crateWoodMat);
+
     const spots = [
       {
         id: 'ammo_spot_car',
         meter: ABANDONED_CAR_METER - 1.4,
         lateral: ABANDONED_CAR_LATERAL + 1.35,
+        overrideWorldPos: null as THREE.Vector3 | null,
+        isCartSpot: false,
         labelMl: '2 ബുള്ളറ്റുകൾ എടുക്കുക / Pick up 2 Bullets [E]',
         sublabelMl: 'തുരുമ്പിച്ച കാറിനരികിൽ നിന്ന് (+2 വെടിയുണ്ട)',
       },
@@ -1567,29 +1777,33 @@ export class SumathiValavuEngine {
         id: 'ammo_spot_bend',
         meter: 656.0,
         lateral: 5.1,
+        overrideWorldPos: null as THREE.Vector3 | null,
+        isCartSpot: false,
         labelMl: '2 ബുള്ളറ്റുകൾ എടുക്കുക / Pick up 2 Bullets [E]',
         sublabelMl: 'കാവ് കൊടുംവളവിലെ ഇരുട്ടിൽ നിന്ന് (+2 വെടിയുണ്ട)',
       },
       {
         id: 'ammo_spot_cart',
-        meter: CORPSE_CART_METER - 1.2,
-        lateral: CORPSE_CART_LATERAL - 1.5,
+        meter: CART_AMMO_METER,
+        lateral: CART_AMMO_LATERAL,
+        overrideWorldPos: cartAmmoWorldPt,
+        isCartSpot: true,
         labelMl: '2 ബുള്ളറ്റുകൾ എടുക്കുക / Pick up 2 Bullets [E]',
-        sublabelMl: 'മൃതദേഹ വണ്ടിക്കരികിൽ നിന്ന് (+2 വെടിയുണ്ട)',
+        sublabelMl: 'ഉപേക്ഷിക്കപ്പെട്ട ശവവണ്ടിക്കരികിലെ പെട്ടിയിൽ നിന്ന് (+2 വെടിയുണ്ട)',
       },
     ];
 
     const brassMat = new THREE.MeshStandardMaterial({
       color: 0xe6b95c,
-      emissive: 0x5c3e0a,
-      emissiveIntensity: 0.45,
+      emissive: 0x6b470c,
+      emissiveIntensity: 0.55,
       roughness: 0.28,
       metalness: 0.65,
     });
     const tipMat = new THREE.MeshStandardMaterial({
       color: 0xc87442,
-      emissive: 0x452008,
-      emissiveIntensity: 0.35,
+      emissive: 0x4f2409,
+      emissiveIntensity: 0.42,
       roughness: 0.32,
       metalness: 0.6,
     });
@@ -1600,16 +1814,53 @@ export class SumathiValavuEngine {
       side: THREE.DoubleSide,
       depthWrite: false,
     });
+    const glintSpriteMat = new THREE.SpriteMaterial({
+      map: this.textures.fireflySprite,
+      color: 0xffcf66,
+      transparent: true,
+      opacity: 0.82,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    const cartRingMat = new THREE.MeshBasicMaterial({
+      color: 0xffd57a,
+      transparent: true,
+      opacity: 0.28,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    const cartGlintMat = new THREE.SpriteMaterial({
+      map: this.textures.fireflySprite,
+      color: 0xffd880,
+      transparent: true,
+      opacity: 0.42,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    this.cartAmmoRingMat = cartRingMat;
+    this.cartAmmoGlintMat = cartGlintMat;
+
     const caseGeo = new THREE.CylinderGeometry(0.022, 0.022, 0.1, 10);
     const tipGeo = new THREE.ConeGeometry(0.022, 0.048, 10);
     const ringGeo = new THREE.RingGeometry(0.11, 0.155, 20);
     this.gunCombatDisposables.geometries.push(caseGeo, tipGeo, ringGeo);
-    this.gunCombatDisposables.materials.push(brassMat, tipMat, ringMat);
+    this.gunCombatDisposables.materials.push(
+      brassMat,
+      tipMat,
+      ringMat,
+      glintSpriteMat,
+      cartRingMat,
+      cartGlintMat
+    );
 
     for (const spot of spots) {
-      const pt = roadToWorld(spot.meter, spot.lateral);
+      const pt = spot.overrideWorldPos ?? roadToWorld(spot.meter, spot.lateral);
       const gy = getGroundHeight(pt.x, pt.z);
-      const baseY = gy + 0.16;
+      const baseY = spot.overrideWorldPos ? spot.overrideWorldPos.y : gy + 0.16;
+
+      if (spot.isCartSpot) {
+        this.cartAmmoPos.set(pt.x, baseY, pt.z);
+      }
 
       const pairGroup = new THREE.Group();
       pairGroup.name = `BulletPickup_${spot.id}`;
@@ -1618,7 +1869,9 @@ export class SumathiValavuEngine {
       for (const offset of [-0.048, 0.048]) {
         const shell = new THREE.Group();
         const casing = new THREE.Mesh(caseGeo, brassMat);
+        casing.castShadow = false;
         const tip = new THREE.Mesh(tipGeo, tipMat);
+        tip.castShadow = false;
         tip.position.y = 0.074;
         shell.add(casing, tip);
         shell.position.set(offset, 0.02, offset * 0.45);
@@ -1626,14 +1879,21 @@ export class SumathiValavuEngine {
         pairGroup.add(shell);
       }
 
-      const glintRing = new THREE.Mesh(ringGeo, ringMat);
+      const glintRing = new THREE.Mesh(
+        ringGeo,
+        spot.isCartSpot ? cartRingMat : ringMat
+      );
       glintRing.rotation.x = -Math.PI / 2;
-      glintRing.position.y = -0.11;
+      glintRing.position.y = -0.08;
       pairGroup.add(glintRing);
 
-      const glintLight = new THREE.PointLight(0xffc966, 1.05, 4.2, 2.0);
-      glintLight.position.set(0, 0.18, 0);
-      pairGroup.add(glintLight);
+      // Lightweight glowing sprite replaces per-pickup PointLight for mobile GPU performance
+      const glintSprite = new THREE.Sprite(
+        spot.isCartSpot ? cartGlintMat : glintSpriteMat
+      );
+      glintSprite.scale.set(0.5, 0.5, 1);
+      glintSprite.position.set(0, 0.12, 0);
+      pairGroup.add(glintSprite);
 
       this.scene.add(pairGroup);
       this.world.interactables.push({
@@ -1643,12 +1903,14 @@ export class SumathiValavuEngine {
         labelMl: spot.labelMl,
         sublabelMl: spot.sublabelMl,
         position: new THREE.Vector3(pt.x, baseY, pt.z),
-        radius: 3.1,
+        radius: 3.3,
         mesh: pairGroup,
         baseY,
         collected: false,
       });
     }
+
+    document.body.dataset.ammoSpotCount = String(spots.length);
   }
 
   /**
@@ -1760,13 +2022,11 @@ export class SumathiValavuEngine {
   }
 
   private prepareSumathiMaterials(root: THREE.Object3D): void {
-    const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
-
     root.traverse((child) => {
       const mesh = child as THREE.Mesh;
       if (!mesh.isMesh) return;
 
-      mesh.castShadow = !this.isSoftwareGl;
+      mesh.castShadow = !this.isSoftwareGl && this.graphicsQuality === 'high';
       mesh.receiveShadow = true;
       // SkinnedMesh bounding spheres can lag behind skeletal animations; disable culling so she never blinks out
       mesh.frustumCulled = false;
@@ -1805,17 +2065,26 @@ export class SumathiValavuEngine {
           litMat.emissiveIntensity = 0;
         }
 
-        if (litMat.map) {
-          litMat.map.colorSpace = THREE.SRGBColorSpace;
-          litMat.map.anisotropy = maxAniso;
-          litMat.map.needsUpdate = true;
+        this.optimizeLoadedTexture(litMat.map, true);
+        this.optimizeLoadedTexture(litMat.normalMap, false);
+        this.optimizeLoadedTexture(litMat.bumpMap, false);
+
+        // Prevent crushed black FBX diffuse multiplier so Sumathi catches flashlight & moonlight naturally
+        if (litMat.color && typeof litMat.color.getHSL === 'function') {
+          const lum =
+            litMat.color.r * 0.299 +
+            litMat.color.g * 0.587 +
+            litMat.color.b * 0.114;
+          if (litMat.map && lum < 0.72) {
+            litMat.color.setHex(0xd6d2cc);
+          } else if (!litMat.map && lum < 0.22) {
+            litMat.color.setHex(0x6b6660);
+          }
         }
-        if (litMat.normalMap) litMat.normalMap.anisotropy = maxAniso;
-        if (litMat.bumpMap) litMat.bumpMap.anisotropy = maxAniso;
 
         // Moderate glossy plastic FBX specular so skin & cloth look eerie and realistic under a flashlight
         if (typeof litMat.shininess === 'number') {
-          litMat.shininess = Math.min(litMat.shininess, 18);
+          litMat.shininess = Math.min(litMat.shininess, 16);
         }
         if (litMat.specular && typeof litMat.specular.multiplyScalar === 'function') {
           const maxSpec = Math.max(
@@ -2129,11 +2398,28 @@ export class SumathiValavuEngine {
     this.handleInteract();
   }
 
+  public setGraphicsQuality(quality: GraphicsQuality): void {
+    if (this.graphicsQuality === quality) return;
+    this.graphicsQuality = quality;
+    try {
+      window.localStorage.setItem('sumathi_graphics_quality', quality);
+    } catch {
+      // Ignore storage failures in sandboxed frames
+    }
+    this.applyGraphicsQualitySettings();
+    this.pushHudSnapshot();
+  }
+
+  public toggleGraphicsQuality(): void {
+    this.setGraphicsQuality(this.graphicsQuality === 'high' ? 'low' : 'high');
+  }
+
   public toggleGunEquipAction(): void {
     if (this.phase !== 'playing' || !this.hasGun || this.activeClue || this.inventoryOpen) {
       return;
     }
     this.audio.init();
+    this.gunInspectTimer = 0;
     this.gunEquipped = !this.gunEquipped;
     if (this.gunViewGroup) {
       this.gunViewGroup.visible = this.gunEquipped;
@@ -2142,11 +2428,37 @@ export class SumathiValavuEngine {
     this.pushHudSnapshot();
   }
 
+  public inspectGunAction(): void {
+    if (
+      this.phase !== 'playing' ||
+      !this.hasGun ||
+      this.activeClue ||
+      this.inventoryOpen
+    ) {
+      return;
+    }
+    this.audio.init();
+    if (!this.gunEquipped) {
+      this.gunEquipped = true;
+      if (this.gunViewGroup) this.gunViewGroup.visible = true;
+    }
+    if (this.gunReloadTimer > 0) return;
+
+    if (this.gunInspectTimer > 0) {
+      this.gunInspectTimer = 0;
+    } else {
+      this.gunInspectTimer = GUN_INSPECT_DURATION_SEC;
+      this.audio.playFlashlightClick(true);
+    }
+    this.pushHudSnapshot();
+  }
+
   public reloadGunAction(): void {
     if (this.phase !== 'playing' || !this.hasGun || this.activeClue || this.inventoryOpen) {
       return;
     }
     this.audio.init();
+    this.gunInspectTimer = 0;
     if (!this.gunEquipped) {
       this.gunEquipped = true;
       if (this.gunViewGroup) this.gunViewGroup.visible = true;
@@ -2161,7 +2473,7 @@ export class SumathiValavuEngine {
     if (!preview.reloaded) {
       if (this.ammoReserve <= 0) {
         this.showToast(
-          'ബുള്ളറ്റില്ല! തകർന്ന കാർ, കാവ് വളവ്, മൃതദേഹ വണ്ടി എന്നിവിടങ്ങളിൽ തേടുക / No reserve bullets!',
+          'ബുള്ളറ്റില്ല! തകർന്ന കാർ, കാവ് വളവ്, റോഡരികിലെ മരപ്പൊത്ത് എന്നിവിടങ്ങളിൽ തേടുക / No reserve bullets!',
           3.4
         );
       } else {
@@ -2187,6 +2499,7 @@ export class SumathiValavuEngine {
       return;
     }
     this.audio.init();
+    this.gunInspectTimer = 0;
     if (this.gunReloadTimer > 0 || this.gunFireCooldown > 0) return;
 
     if (this.ammoLoaded <= 0) {
@@ -2223,7 +2536,7 @@ export class SumathiValavuEngine {
     if (sumathiActive && sumathiDist < 42 && this.sumathiHitboxes.length > 0) {
       this.camera.updateMatrixWorld(true);
       this.world.sumathiGroup.updateMatrixWorld(true);
-      this.combatRaycaster.setFromCamera(new THREE.Vector2(0, 0), this.camera);
+      this.combatRaycaster.setFromCamera(_centerNdc, this.camera);
       this.combatRaycaster.far = 42;
       const hits = this.combatRaycaster.intersectObjects(this.sumathiHitboxes, false);
       if (hits.length > 0) {
@@ -2234,34 +2547,25 @@ export class SumathiValavuEngine {
       }
     }
 
-    const isInFrontOfSumathi =
-      sumathiActive &&
-      sumathiDist < 30 &&
-      (() => {
-        this.camera.getWorldDirection(_lookDir);
-        _tmpVec.subVectors(this.sumathiPos, this.camera.position).normalize();
-        return _lookDir.dot(_tmpVec) > 0.55;
-      })();
-
-    const outcome = evaluateStealthGunshot({
-      ammoLoaded: this.ammoLoaded + 1,
-      isHiddenOrCrouched: this.isHiding || this.isCrouching,
-      sumathiActive,
-      sumathiWorldDist: sumathiDist,
-      isInFrontOfSumathi,
+    const shot = evaluateStealthGunshot({
+      isHiding: this.isHiding,
+      isCrouching: this.isCrouching,
       hitZone,
-      previousBodyHits: this.sumathiHitsTaken,
+      sumathiVisible: sumathiActive,
+      sumathiDistWorld: sumathiDist,
+      currentHitsOnSumathi: this.sumathiHitsTaken,
+      sumathiBanished: this.sumathiBanishedByGun,
     });
 
-    this.sumathiHitsTaken = outcome.nextBodyHits;
+    this.sumathiHitsTaken = shot.nextHitsOnSumathi;
 
-    if (outcome.echoAlertsSumathi) {
+    if (shot.alertsEcho) {
       this.lastGunshotEchoPos.copy(this.playerPos);
       this.hasGunshotEchoTarget = true;
       this.enragedHuntTimer = 15.0;
     }
 
-    if (outcome.result === 'open_shot_dodge_catch') {
+    if (shot.outcome === 'open_shot_dodge_catch') {
       this.sumathiDodgeLungeTimer = 0.44;
       this.sumathiDodgeSide = Math.random() < 0.5 ? -1 : 1;
       this.sumathiMode = 'chase';
@@ -2273,8 +2577,8 @@ export class SumathiValavuEngine {
         2.5
       );
     } else if (
-      outcome.result === 'banished_headshot' ||
-      outcome.result === 'banished_body'
+      shot.outcome === 'banished_headshot' ||
+      shot.outcome === 'banished_body'
     ) {
       this.sumathiBanishedByGun = true;
       this.sumathiMode = 'banished';
@@ -2286,12 +2590,12 @@ export class SumathiValavuEngine {
       this.fear = Math.max(0, this.fear - 35);
       this.audio.playSumathiBanishCry();
       this.showToast(
-        outcome.result === 'banished_headshot'
+        shot.outcome === 'banished_headshot'
           ? 'കൃത്യമായ ഹെഡ്ഷോട്ട്! സുമതി അപ്രത്യക്ഷയായി — തട്ടുകടയിലേക്കുള്ള വഴി തുറന്നു! / Stealth Headshot! Sumathi banished — escape route open!'
           : 'രണ്ടാമത്തെ വെടിയിൽ സുമതി അപ്രത്യക്ഷയായി — വഴി തുറന്നു! / Sumathi banished — escape route open!',
         5.5
       );
-    } else if (outcome.result === 'stagger_body') {
+    } else if (shot.outcome === 'stagger_body') {
       this.sumathiStaggerTimer = 1.45;
       this.sumathiMode = 'chase';
       this.sumathiModeTimer = 0;
@@ -2300,7 +2604,7 @@ export class SumathiValavuEngine {
         'ശരീരത്തിൽ കൊണ്ടു! അവൾ കുപിതയായി — സ്ഥലം മാറി വീണ്ടും ഒളിച്ച് വെടിവെക്കൂ! / Body hit! She is enraged — relocate & hide!',
         4.2
       );
-    } else if (outcome.result === 'missed_echo_alert') {
+    } else if (shot.outcome === 'missed_echo_alert') {
       if (this.sumathiMode === 'dormant' && !this.sumathiBanishedByGun) {
         this.sumathiMode = 'chase';
         this.sumathiModeTimer = 0;
@@ -2390,15 +2694,15 @@ export class SumathiValavuEngine {
 
     // Spawn player at 0m facing straight down the open wet road (or verification preview spot)
     if (this.previewCartMode && targetPhase === 'playing') {
-      const viewPt = roadToWorld(CORPSE_CART_METER - 11.2, -0.35);
-      const cartLookPt = roadToWorld(CORPSE_CART_METER, CORPSE_CART_LATERAL);
+      const viewPt = roadToWorld(CORPSE_CART_METER - 6.0, 0.2);
+      const cartLookPt = roadToWorld(CORPSE_CART_METER - 0.5, CORPSE_CART_LATERAL - 0.65);
       this.playerPos.set(viewPt.x, viewPt.y, viewPt.z);
-      this.playerMeter = CORPSE_CART_METER - 11.2;
+      this.playerMeter = CORPSE_CART_METER - 6.0;
       this.yaw = Math.atan2(
         -(cartLookPt.x - viewPt.x),
         -(cartLookPt.z - viewPt.z)
       );
-      this.pitch = -0.07;
+      this.pitch = -0.14;
     } else if (this.previewGunMode === 'pickup' && targetPhase === 'playing') {
       const viewPt = roadToWorld(GUN_PICKUP_METER - 4.2, -0.45);
       const gunLookPt = roadToWorld(GUN_PICKUP_METER, GUN_PICKUP_LATERAL);
@@ -2409,7 +2713,10 @@ export class SumathiValavuEngine {
         -(gunLookPt.z - viewPt.z)
       );
       this.pitch = -0.14;
-    } else if (this.previewGunMode === 'equipped' && targetPhase === 'playing') {
+    } else if (
+      (this.previewGunMode === 'equipped' || this.previewGunMode === 'inspect') &&
+      targetPhase === 'playing'
+    ) {
       const viewPt = roadToWorld(ABANDONED_CAR_METER - 14.5, 0.35);
       const lookPt = roadToWorld(ABANDONED_CAR_METER - 2.0, -0.4);
       this.playerPos.set(viewPt.x, viewPt.y, viewPt.z);
@@ -2457,17 +2764,24 @@ export class SumathiValavuEngine {
     this.dangerLevel = 0;
     this.audio.setDangerLevel(0, 0, this.elapsedTotal);
     this.audio.setFearLevel(this.fear, 0);
-    this.isCrouching = this.previewGunMode === 'equipped' && targetPhase === 'playing';
+    const previewHasGun =
+      (this.previewGunMode === 'equipped' || this.previewGunMode === 'inspect') &&
+      targetPhase === 'playing';
+    this.isCrouching = previewHasGun;
     this.isHiding = false;
     this.isSprinting = false;
     this.activeHideSpot = null;
 
     // Gun, 6-bullet scavenging & combat reset
-    this.hasGun = this.previewGunMode === 'equipped' && targetPhase === 'playing';
+    this.hasGun = previewHasGun;
     this.gunEquipped = this.hasGun;
     this.ammoLoaded = this.hasGun ? 2 : 0;
     this.ammoReserve = this.hasGun ? 4 : 0;
     this.gunReloadTimer = 0;
+    this.gunInspectTimer =
+      this.previewGunMode === 'inspect' && targetPhase === 'playing'
+        ? GUN_INSPECT_DURATION_SEC * 0.56
+        : 0;
     this.gunFireCooldown = 0;
     this.gunRecoil = 0;
     this.muzzleFlashTimer = 0;
@@ -2484,6 +2798,7 @@ export class SumathiValavuEngine {
     if (this.gunViewGroup) {
       this.gunViewGroup.visible = this.hasGun && this.gunEquipped;
     }
+    this.flashlightMesh.position.x = this.hasGun && this.gunEquipped ? -0.3 : 0.32;
     if (this.gunMuzzleLight) this.gunMuzzleLight.intensity = 0;
     if (this.gunMuzzleSprite) this.gunMuzzleSprite.visible = false;
 
@@ -2574,17 +2889,20 @@ export class SumathiValavuEngine {
 
     // Reset Sumathi & Illusion Trap
     if (
-      (this.previewSumathiMode || this.previewGunMode === 'equipped') &&
+      (this.previewSumathiMode ||
+        this.previewGunMode === 'equipped' ||
+        this.previewGunMode === 'inspect') &&
       targetPhase === 'playing'
     ) {
       // Verification preview placement: visible on the road under flashlight beam
       this.sumathiMode = 'stalk';
       this.sumathiModeTimer = 0;
-      this.sumathiMeter =
-        this.previewGunMode === 'equipped' ? ABANDONED_CAR_METER - 4.2 : 7.0;
+      const isGunPreview =
+        this.previewGunMode === 'equipped' || this.previewGunMode === 'inspect';
+      this.sumathiMeter = isGunPreview ? ABANDONED_CAR_METER - 4.2 : 7.0;
       const previewPt = roadToWorld(
         this.sumathiMeter,
-        this.previewGunMode === 'equipped' ? 0.15 : -0.35
+        isGunPreview ? 0.15 : -0.35
       );
       const previewGy = getGroundHeight(previewPt.x, previewPt.z);
       this.sumathiPos.set(previewPt.x, previewGy, previewPt.z);
@@ -2739,6 +3057,8 @@ export class SumathiValavuEngine {
     document.body.dataset.bikeBatDodges = String(this.bikeBatDodges);
     document.body.dataset.hasGun = this.hasGun ? '1' : '0';
     document.body.dataset.ammo = `${this.ammoLoaded}/${this.ammoReserve}`;
+    document.body.dataset.gunInspecting = this.gunInspectTimer > 0 ? '1' : '0';
+    document.body.dataset.graphicsQuality = this.graphicsQuality;
     this.onHudUpdate({
       phase: this.phase,
       distanceMeters: Math.max(0, Math.min(TOTAL_ROAD_METERS, Math.round(this.playerMeter))),
@@ -2780,11 +3100,13 @@ export class SumathiValavuEngine {
       ammoReserve: this.ammoReserve,
       ammoMagCapacity: GUN_MAGAZINE_CAPACITY,
       gunReloading: this.gunReloadTimer > 0,
+      gunInspecting: this.gunInspectTimer > 0,
       aimFocus: this.aimFocus,
       aimSpreadPx: this.aimSpreadPx,
       aimTargetZone: this.aimTargetZone,
       sumathiHitsTaken: this.sumathiHitsTaken,
       sumathiBanishedByGun: this.sumathiBanishedByGun,
+      graphicsQuality: this.graphicsQuality,
       muted: this.audio.isMuted(),
       stats: { ...this.stats },
     });
@@ -2881,6 +3203,10 @@ export class SumathiValavuEngine {
       } else if (code === 'KeyR' && this.hasGun) {
         e.preventDefault();
         this.reloadGunAction();
+        return;
+      } else if (code === 'KeyV' && this.hasGun) {
+        e.preventDefault();
+        this.inspectGunAction();
         return;
       } else if (code === 'KeyQ' && this.hasGun) {
         this.toggleGunEquipAction();
@@ -2981,7 +3307,7 @@ export class SumathiValavuEngine {
     const height = this.container.clientHeight || window.innerHeight;
     if (width <= 0 || height <= 0) return;
 
-    const maxDpr = this.isSoftwareGl ? 1 : this.isMobileDevice ? 1.35 : 2;
+    const maxDpr = this.isSoftwareGl || this.graphicsQuality === 'low' ? 1 : 1.5;
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, maxDpr));
     this.camera.aspect = width / height;
     this.camera.updateProjectionMatrix();
@@ -3065,7 +3391,7 @@ export class SumathiValavuEngine {
       this.stats.itemsCollected++;
       this.audio.playBulletPickup();
       this.showToast(
-        'തോക്ക് ലഭിച്ചു (0 ബുള്ളറ്റ്) — കാർ, കാവ് വളവ്, മൃതദേഹ വണ്ടി എന്നിവിടങ്ങളിൽ നിന്ന് 6 ബുള്ളറ്റുകൾ കണ്ടെത്തി [R] റീലോഡ് ചെയ്യൂ! / Gun found (0 bullets)',
+        'തോക്ക് ലഭിച്ചു (0 ബുള്ളറ്റ്) — തകർന്ന കാർ, കാവ് വളവ്, ശവവണ്ടി എന്നിവിടങ്ങളിൽ നിന്ന് 6 ബുള്ളറ്റുകൾ കണ്ടെത്തി [R] റീലോഡ് ചെയ്യൂ! / Gun found (0 bullets)',
         5.2
       );
       this.pushHudSnapshot();
@@ -3544,11 +3870,17 @@ export class SumathiValavuEngine {
   }
 
   private renderFrame(): void {
-    if (this.composer && !this.isSoftwareGl) {
+    if (
+      this.composer &&
+      !this.isSoftwareGl &&
+      this.graphicsQuality === 'high'
+    ) {
       this.composer.render();
     } else {
       this.renderer.render(this.scene, this.camera);
     }
+    this.renderFrameCount += 1;
+    document.body.dataset.renderFrame = String(this.renderFrameCount);
   }
 
   private update(dt: number): void {
@@ -3912,11 +4244,11 @@ export class SumathiValavuEngine {
         const lookDot = _lookDir.dot(_tmpVec);
         const tension = evaluateCorpseCartFlashlightTension({
           flashlightOn: this.flashlightOn,
-          distanceToCart: cartDist,
-          lookDot,
+          distanceWorld: cartDist,
+          lookDotCart: lookDot,
           cooldownRemaining: this.corpseCartTensionCooldown,
         });
-        if (tension.triggered) {
+        if (tension.trigger) {
           this.corpseCartTensionCooldown = 28;
           this.fear = Math.min(96, this.fear + tension.fearPulse);
           this.trauma = Math.max(this.trauma, 0.34);
@@ -3936,6 +4268,12 @@ export class SumathiValavuEngine {
     }
     if (this.gunRecoil > 0) {
       this.gunRecoil = Math.max(0, this.gunRecoil - dt * 5.2);
+    }
+    if (this.gunInspectTimer > 0 && this.previewGunMode !== 'inspect') {
+      this.gunInspectTimer = Math.max(0, this.gunInspectTimer - dt);
+      if (this.gunInspectTimer === 0) {
+        this.pushHudSnapshot();
+      }
     }
 
     // Muzzle flash light & sprite decay
@@ -3964,8 +4302,8 @@ export class SumathiValavuEngine {
           this.ammoReserve,
           GUN_MAGAZINE_CAPACITY
         );
-        this.ammoLoaded = res.ammoLoaded;
-        this.ammoReserve = res.ammoReserve;
+        this.ammoLoaded = res.loaded;
+        this.ammoReserve = res.reserve;
         this.showToast(
           `റീലോഡ് പൂർത്തിയായി (${this.ammoLoaded}/${this.ammoReserve}) / Reloaded`,
           2.2
@@ -3976,26 +4314,26 @@ export class SumathiValavuEngine {
 
     // Dynamic Focus Aim Reticle (steady when hiding/crouched, wide when standing/moving)
     const aim = computeGunAimFocus({
-      currentFocus: this.aimFocus,
-      isHiddenOrCrouched: this.isHiding || this.isCrouching,
+      isHiding: this.isHiding,
+      isCrouching: this.isCrouching,
       isMoving: this.isMovingThisFrame,
       isSprinting: this.isSprinting,
-      recoil: this.gunRecoil,
-      dt,
+      recoilAmount: this.gunRecoil,
     });
-    this.aimFocus = aim.focus;
-    this.aimSpreadPx = aim.spreadPx;
+    this.aimFocus = THREE.MathUtils.damp(this.aimFocus, aim.focusRatio, 8, dt);
+    this.aimSpreadPx = THREE.MathUtils.damp(this.aimSpreadPx, aim.spreadPx, 10, dt);
 
-    // Live target zone detection for reticle lock feedback
+    // Live target zone detection for reticle lock feedback (zero allocations)
     if (
       this.hasGun &&
       this.gunEquipped &&
+      this.gunInspectTimer <= 0 &&
       this.world.sumathiGroup.visible &&
       this.sumathiMode !== 'dormant' &&
       this.sumathiMode !== 'banished' &&
       this.sumathiHitboxes.length > 0
     ) {
-      this.combatRaycaster.setFromCamera(new THREE.Vector2(0, 0), this.camera);
+      this.combatRaycaster.setFromCamera(_centerNdc, this.camera);
       this.combatRaycaster.far = 42;
       const hits = this.combatRaycaster.intersectObjects(this.sumathiHitboxes, false);
       if (hits.length > 0) {
@@ -4007,11 +4345,59 @@ export class SumathiValavuEngine {
     } else {
       this.aimTargetZone = 'none';
     }
+
+    // Spot 3 beside the abandoned corpse cart: subtle metallic glint that intensifies when illuminated by the flashlight
+    if (this.cartAmmoGlintMat && this.cartAmmoRingMat) {
+      const cartAmmoDist = this.camera.position.distanceTo(this.cartAmmoPos);
+      let lookDotCartAmmo = -1;
+      if (cartAmmoDist < 22) {
+        this.camera.getWorldDirection(_lookDir);
+        _tmpVec.subVectors(this.cartAmmoPos, this.camera.position).normalize();
+        lookDotCartAmmo = _lookDir.dot(_tmpVec);
+      }
+      const reveal = isDarkHollowPickupRevealed({
+        flashlightOn: this.flashlightOn && this.battery > 0.01,
+        distanceWorld: cartAmmoDist,
+        lookDotPickup: lookDotCartAmmo,
+      });
+      this.cartAmmoLit = reveal.revealed;
+      if (this.previewCartMode) {
+        document.body.dataset.cartAmmoLit = String(this.cartAmmoLit);
+      }
+      const targetGlintOpacity = reveal.revealed
+        ? 0.94 * Math.max(0.65, reveal.glintIntensity)
+        : 0.24;
+      const targetRingOpacity = reveal.revealed
+        ? 0.58 * Math.max(0.65, reveal.glintIntensity)
+        : 0.16;
+      this.cartAmmoGlintMat.opacity = THREE.MathUtils.damp(
+        this.cartAmmoGlintMat.opacity,
+        targetGlintOpacity,
+        9,
+        dt
+      );
+      this.cartAmmoRingMat.opacity = THREE.MathUtils.damp(
+        this.cartAmmoRingMat.opacity,
+        targetRingOpacity,
+        9,
+        dt
+      );
+    }
   }
 
   private updateSumathiAI(dt: number): void {
+    if (this.previewCartMode || this.previewHollowMode) {
+      this.world.sumathiGroup.visible = false;
+      this.dangerLevel = 0;
+      return;
+    }
+
     // In preview verification mode, keep Sumathi standing/walking in place facing the player
-    if (this.previewSumathiMode || this.previewGunMode === 'equipped') {
+    if (
+      this.previewSumathiMode ||
+      this.previewGunMode === 'equipped' ||
+      this.previewGunMode === 'inspect'
+    ) {
       const gy = getGroundHeight(this.sumathiPos.x, this.sumathiPos.z);
       this.sumathiPos.y = gy;
       this.world.sumathiGroup.position.set(this.sumathiPos.x, gy, this.sumathiPos.z);
@@ -4135,7 +4521,7 @@ export class SumathiValavuEngine {
 
     this.world.sumathiGroup.visible = true;
 
-    // Movement behavior per policy (enraged gunshot echo hunts last firing spot if player hides)
+    // Movement behavior per policy (enraged gunshot echo hunts last firing spot and flushes out stationary campers)
     if (
       this.enragedHuntTimer > 0 &&
       this.hasGunshotEchoTarget &&
@@ -4144,14 +4530,29 @@ export class SumathiValavuEngine {
       _tmpVec.subVectors(this.lastGunshotEchoPos, this.sumathiPos);
       _tmpVec.y = 0;
       const echoDist = _tmpVec.length();
-      if (echoDist > 1.4) {
+      const playerDistToEcho = this.playerPos.distanceTo(this.lastGunshotEchoPos);
+      const flush = evaluateGunshotEchoFlush({
+        enragedHuntTimer: this.enragedHuntTimer,
+        hasGunshotEchoTarget: this.hasGunshotEchoTarget,
+        sumathiDistToEchoPos: echoDist,
+        playerDistToEchoPos: playerDistToEcho,
+        sumathiBanished: this.sumathiBanishedByGun,
+      });
+      if (flush.flushedAndCaught) {
+        this.hasGunshotEchoTarget = false;
+        this.isHiding = false;
+        this.activeHideSpot = null;
+        this.triggerJumpscare('sumathi');
+        return;
+      }
+      if (flush.echoCleared) {
+        this.hasGunshotEchoTarget = false;
+      } else if (echoDist > 1.4) {
         _tmpVec.normalize();
         this.sumathiPos.addScaledVector(
           _tmpVec,
-          Math.max(decision.moveSpeedWorld, 7.2) * dt
+          Math.max(decision.moveSpeedWorld, 7.6) * dt
         );
-      } else {
-        this.hasGunshotEchoTarget = false;
       }
     } else if (this.sumathiMode === 'chase' || this.sumathiMode === 'final_chase') {
       _tmpVec.subVectors(this.playerPos, this.sumathiPos);
@@ -4364,7 +4765,7 @@ export class SumathiValavuEngine {
       bob.torchRoll
     );
 
-    // First-person custom 3D gun viewmodel kinematics: breathing sway, walk bob, cover steady brace, recoil kickback & reload dip
+    // First-person custom 3D gun viewmodel kinematics: breathing sway, walk bob, cover steady brace, recoil kickback, reload dip & close-up inspection
     if (this.gunViewGroup) {
       this.gunViewGroup.visible = holdingGun;
       if (holdingGun) {
@@ -4379,19 +4780,53 @@ export class SumathiValavuEngine {
         const recoilZ = this.gunRecoil * 0.075;
         const recoilPitch = this.gunRecoil * 0.24;
 
+        let inspectWeight = 0;
+        let insX = 0;
+        let insY = 0;
+        let insZ = 0;
+        let insRotX = 0;
+        let insRotY = 0;
+        let insRotZ = 0;
+        if (this.gunInspectTimer > 0 && this.gunReloadTimer <= 0) {
+          const progress =
+            1 -
+            THREE.MathUtils.clamp(
+              this.gunInspectTimer / GUN_INSPECT_DURATION_SEC,
+              0,
+              1
+            );
+          const ins = computeGunInspectTransform(progress);
+          inspectWeight = ins.blend;
+          insX = ins.offsetX;
+          insY = ins.offsetY;
+          insZ = ins.offsetZ;
+          insRotX = ins.rotX;
+          insRotY = ins.rotY;
+          insRotZ = ins.rotZ;
+        }
+        const bobAtten = 1 - inspectWeight * 0.82;
+
         this.gunViewGroup.position.set(
-          THREE.MathUtils.lerp(0.24, 0.17, steady) + bob.torchOffsetX * 0.72 + swayX,
-          THREE.MathUtils.lerp(-0.21, -0.175, steady) +
-            bob.torchOffsetY * 0.78 +
-            swayY -
-            reloadDip * 0.14,
-          -0.44 + recoilZ + reloadDip * 0.04
+          THREE.MathUtils.lerp(0.22, 0.165, steady) +
+            (bob.torchOffsetX * 0.72 + swayX) * bobAtten +
+            insX,
+          THREE.MathUtils.lerp(-0.155, -0.13, steady) +
+            (bob.torchOffsetY * 0.78 + swayY) * bobAtten -
+            reloadDip * 0.14 +
+            insY,
+          -0.4 + recoilZ + reloadDip * 0.04 + insZ
         );
         this.gunViewGroup.rotation.set(
-          0.02 + bob.pitchRad * 1.1 + recoilPitch - reloadDip * 0.58,
-          -0.06 + steady * 0.04,
-          bob.torchRoll * 0.8 + reloadDip * 0.42
+          0.02 + bob.pitchRad * 1.1 * bobAtten + recoilPitch - reloadDip * 0.58 + insRotX,
+          -0.06 + steady * 0.04 + insRotY,
+          bob.torchRoll * 0.8 * bobAtten + reloadDip * 0.42 + insRotZ
         );
+
+        // Smoothly lift viewmodel steel contour lighting during close-up inspection (zero extra PointLights)
+        const targetGunEmissive = 0.42 + inspectWeight * 0.48;
+        for (let i = 0; i < this.gunViewMaterials.length; i++) {
+          this.gunViewMaterials[i].emissiveIntensity = targetGunEmissive;
+        }
       }
     }
 
@@ -5181,16 +5616,19 @@ export class SumathiValavuEngine {
     const mistMat = this.world.mistPoints.material as THREE.PointsMaterial;
     mistMat.opacity = Math.max(0.03, 0.3 * (1 - this.dawnProgress));
 
-    // Animate falling midnight rain streaks wrapping around the camera (zero GC)
+    // Animate falling midnight rain droplets via single THREE.Points buffer (zero GC)
     const rPos = this.world.rainPositions;
     const rVel = this.world.rainVelocities;
-    const rCount = rVel.length;
+    const rCount =
+      this.graphicsQuality === 'low'
+        ? Math.min(110, rVel.length)
+        : rVel.length;
     for (let i = 0; i < rCount; i++) {
-      const i6 = i * 6;
+      const i3 = i * 3;
       const fall = rVel[i] * dt;
-      let x = rPos[i6] - 0.6 * dt;
-      let y = rPos[i6 + 1] - fall;
-      let z = rPos[i6 + 2] - 0.45 * dt;
+      let x = rPos[i3] - 0.6 * dt;
+      let y = rPos[i3 + 1] - fall;
+      let z = rPos[i3 + 2] - 0.45 * dt;
 
       if (y < cy - 2.5) {
         y = cy + 9.5 + (i % 5) * 0.9;
@@ -5203,18 +5641,14 @@ export class SumathiValavuEngine {
         else if (z - cz < -16) z += 32;
       }
 
-      const streakLen = 0.38 + (i % 4) * 0.08;
-      rPos[i6] = x;
-      rPos[i6 + 1] = y;
-      rPos[i6 + 2] = z;
-      rPos[i6 + 3] = x + 0.04;
-      rPos[i6 + 4] = y + streakLen;
-      rPos[i6 + 5] = z + 0.03;
+      rPos[i3] = x;
+      rPos[i3 + 1] = y;
+      rPos[i3 + 2] = z;
     }
-    this.world.rainLines.geometry.attributes.position.needsUpdate = true;
-    (this.world.rainLines.material as THREE.LineBasicMaterial).opacity = Math.max(
+    this.world.rainPoints.geometry.attributes.position.needsUpdate = true;
+    (this.world.rainPoints.material as THREE.PointsMaterial).opacity = Math.max(
       0,
-      0.24 * (1 - this.dawnProgress)
+      0.34 * (1 - this.dawnProgress)
     );
 
     // Gently bob forest fireflies hovering around hiding bushes & Kavu

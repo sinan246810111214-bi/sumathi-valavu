@@ -6,6 +6,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Crosshair,
+  Eye,
   Flashlight,
   FlashlightOff,
   Hand,
@@ -28,6 +29,7 @@ interface MobileControlsProps {
   onInteract: () => void;
   onFireGun: () => void;
   onReloadGun: () => void;
+  onInspectGun: () => void;
   onBikeControls: (steer: number, throttle: number, boost: boolean) => void;
 }
 
@@ -48,6 +50,7 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
   onInteract,
   onFireGun,
   onReloadGun,
+  onInspectGun,
   onBikeControls,
 }) => {
   const stickRef = useRef<HTMLDivElement | null>(null);
@@ -404,9 +407,28 @@ export const MobileControls: React.FC<MobileControlsProps> = ({
             : 'max(3.9rem, env(safe-area-inset-bottom, 0px))',
         }}
       >
-        {/* Combat Row (when Gun is acquired): Icon-only Reload + Fire buttons */}
+        {/* Combat Row (when Gun is acquired): Icon-only Inspect + Reload + Fire buttons */}
         {hud.hasGun && (
           <div className="flex items-center gap-2">
+            <button
+              type="button"
+              tabIndex={-1}
+              data-testid="mobile-inspect-btn"
+              onClick={(e) => {
+                e.stopPropagation();
+                e.currentTarget.blur();
+                onInspectGun();
+              }}
+              aria-label="തോക്ക് പരിശോധിക്കുക"
+              className={`${actionBtnClass} rounded-xl flex items-center justify-center border transition-all active:scale-95 cursor-pointer ${
+                hud.gunInspecting
+                  ? 'bg-amber-400/35 border-amber-300 text-amber-100'
+                  : 'bg-[#090d14]/75 border-white/18 text-[#a8b3c4]'
+              }`}
+            >
+              <Eye className="w-5 h-5" strokeWidth={2.2} />
+            </button>
+
             <button
               type="button"
               tabIndex={-1}

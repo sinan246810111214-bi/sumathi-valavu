@@ -1,8 +1,13 @@
 import React from 'react';
-import { Bike, BookOpen, Home, Play, RotateCcw } from 'lucide-react';
+import { Bike, BookOpen, Gauge, Home, Play, RotateCcw } from 'lucide-react';
 import { ENDING_NARRATIVES } from '../game/rules';
 import { TOTAL_ROAD_METERS } from '../game/roadCurve';
-import type { DeathReason, EndingType, RunStats } from '../game/types';
+import type {
+  DeathReason,
+  EndingType,
+  GraphicsQuality,
+  RunStats,
+} from '../game/types';
 
 function formatTime(seconds: number): string {
   const s = Math.max(0, Math.round(seconds));
@@ -12,6 +17,8 @@ function formatTime(seconds: number): string {
 }
 
 interface PauseModalProps {
+  graphicsQuality: GraphicsQuality;
+  onToggleGraphicsQuality: () => void;
   onResume: () => void;
   onOpenGuide: () => void;
   onRestart: () => void;
@@ -19,11 +26,14 @@ interface PauseModalProps {
 }
 
 export const PauseModal: React.FC<PauseModalProps> = ({
+  graphicsQuality,
+  onToggleGraphicsQuality,
   onResume,
   onOpenGuide,
   onRestart,
   onTitle,
 }) => {
+  const isHigh = graphicsQuality === 'high';
   return (
     <div
       role="dialog"
@@ -42,7 +52,32 @@ export const PauseModal: React.FC<PauseModalProps> = ({
           സുമതി വളവ് · അർദ്ധരാത്രി
         </p>
 
-        <div className="mt-6 flex items-center justify-center gap-3">
+        {/* Lightweight Low / High Graphics Quality Toggle for Mobile Performance */}
+        <button
+          type="button"
+          data-testid="pause-graphics-toggle"
+          onClick={(e) => {
+            e.currentTarget.blur();
+            onToggleGraphicsQuality();
+          }}
+          className="mt-5 w-full min-h-[44px] px-3.5 py-2 rounded-lg flex items-center justify-between gap-2 bg-[#121824] border border-white/15 hover:border-amber-400/55 transition-colors cursor-pointer"
+        >
+          <span className="flex items-center gap-2 text-xs text-[#dce2eb]">
+            <Gauge className="w-4 h-4 text-amber-300 shrink-0" strokeWidth={2} />
+            <span>ഗ്രാഫിക്സ് (Graphics)</span>
+          </span>
+          <span
+            className={`font-mono-num text-[11px] font-semibold px-2 py-0.5 rounded ${
+              isHigh
+                ? 'bg-amber-400/20 text-amber-200 border border-amber-400/45'
+                : 'bg-emerald-500/20 text-emerald-200 border border-emerald-400/45'
+            }`}
+          >
+            {isHigh ? 'HIGH' : 'LOW (FPS+)'}
+          </span>
+        </button>
+
+        <div className="mt-4 flex items-center justify-center gap-3">
           <button
             type="button"
             onClick={(e) => {

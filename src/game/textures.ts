@@ -5,12 +5,16 @@ export interface ProceduralTextureSet {
   roadRoughness: THREE.CanvasTexture;
   roadNormal: THREE.CanvasTexture;
   forestFloor: THREE.CanvasTexture;
+  forestFloorNormal: THREE.CanvasTexture;
+  forestFloorRoughness: THREE.CanvasTexture;
   rubberBark: THREE.CanvasTexture;
   rubberBarkNormal: THREE.CanvasTexture;
   mossConcrete: THREE.CanvasTexture;
   mossConcreteNormal: THREE.CanvasTexture;
   rustedTin: THREE.CanvasTexture;
+  rustedTinNormal: THREE.CanvasTexture;
   carvedStone: THREE.CanvasTexture;
+  carvedStoneNormal: THREE.CanvasTexture;
   foliageCluster: THREE.CanvasTexture;
   palmFrond: THREE.CanvasTexture;
   waitingShedSign: THREE.CanvasTexture;
@@ -20,6 +24,7 @@ export interface ProceduralTextureSet {
   fireflySprite: THREE.CanvasTexture;
   moonHalo: THREE.CanvasTexture;
   beamGradient: THREE.CanvasTexture;
+  rainDrop: THREE.CanvasTexture;
   createMilestoneTexture: (meterLabel: string) => THREE.CanvasTexture;
   dispose: () => void;
 }
@@ -47,7 +52,7 @@ function finalizeTexture(
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.RepeatWrapping;
   tex.repeat.set(repeatX, repeatY);
-  tex.anisotropy = Math.min(8, maxAnisotropy);
+  tex.anisotropy = Math.min(2, Math.max(1, maxAnisotropy));
   tex.needsUpdate = true;
   return tex;
 }
@@ -239,19 +244,71 @@ export function createProceduralTextures(
   const roadNormal = finalizeTexture(roadNormC, false, maxAnisotropy, 1, 78);
   all.push(roadAlbedo, roadRoughness, roadNormal);
 
-  // 2. Forest Floor (wet Kerala laterite soil + fallen rubber leaves + moss)
+  // 2. Forest Floor (wet Kerala laterite soil + fallen rubber leaves + damp mud roughness + Sobel normal)
   const [floorC, fCtx] = createCanvas(256, 256);
-  fCtx.fillStyle = '#151a12';
+  const [floorHC, fhCtx] = createCanvas(256, 256);
+  const [floorRC, frgCtx] = createCanvas(256, 256);
+  fCtx.fillStyle = '#181c14';
   fCtx.fillRect(0, 0, 256, 256);
-  for (let i = 0; i < 4200; i++) {
-    const pick = Math.random();
-    if (pick < 0.42) fCtx.fillStyle = '#1b2615';
-    else if (pick < 0.76) fCtx.fillStyle = '#291c13';
-    else fCtx.fillStyle = '#0f150d';
-    fCtx.fillRect(Math.random() * 256, Math.random() * 256, 3, 2);
+  fhCtx.fillStyle = '#808080';
+  fhCtx.fillRect(0, 0, 256, 256);
+  frgCtx.fillStyle = '#e0e0e0';
+  frgCtx.fillRect(0, 0, 256, 256);
+
+  // Damp muddy laterite & dark moss pockets (matte-damp earth without harsh low-poly glare)
+  for (let i = 0; i < 36; i++) {
+    const px = Math.random() * 256;
+    const py = Math.random() * 256;
+    const rad = 14 + Math.random() * 34;
+    const isMud = Math.random() < 0.48;
+    const grad = fCtx.createRadialGradient(px, py, 2, px, py, rad);
+    grad.addColorStop(0, isMud ? 'rgba(42, 26, 17, 0.72)' : 'rgba(20, 34, 18, 0.68)');
+    grad.addColorStop(1, 'rgba(20, 24, 16, 0)');
+    fCtx.fillStyle = grad;
+    fCtx.fillRect(px - rad, py - rad, rad * 2, rad * 2);
+
+    if (isMud) {
+      const rGrad = frgCtx.createRadialGradient(px, py, 2, px, py, rad * 0.85);
+      rGrad.addColorStop(0, 'rgba(156, 156, 156, 0.55)');
+      rGrad.addColorStop(1, 'rgba(224, 224, 224, 0)');
+      frgCtx.fillStyle = rGrad;
+      frgCtx.fillRect(px - rad, py - rad, rad * 2, rad * 2);
+    }
   }
+
+  for (let i = 0; i < 4200; i++) {
+    const x = Math.random() * 256;
+    const y = Math.random() * 256;
+    const pick = Math.random();
+    if (pick < 0.38) fCtx.fillStyle = '#1d2a16';
+    else if (pick < 0.72) fCtx.fillStyle = '#2d1e14';
+    else fCtx.fillStyle = '#10170e';
+    fCtx.fillRect(x, y, 3, 2);
+
+    const hv = 62 + Math.floor(Math.random() * 130);
+    fhCtx.fillStyle = `rgb(${hv},${hv},${hv})`;
+    fhCtx.fillRect(x, y, 3, 2);
+  }
+
+  // Scattered fallen wet leaves on the forest edge
+  for (let i = 0; i < 85; i++) {
+    const lx = Math.random() * 256;
+    const ly = Math.random() * 256;
+    fCtx.save();
+    fCtx.translate(lx, ly);
+    fCtx.rotate(Math.random() * Math.PI);
+    fCtx.fillStyle = Math.random() > 0.45 ? 'rgba(48, 32, 18, 0.78)' : 'rgba(26, 40, 20, 0.72)';
+    fCtx.beginPath();
+    fCtx.ellipse(0, 0, 4.5, 2.0, 0, 0, Math.PI * 2);
+    fCtx.fill();
+    fCtx.restore();
+  }
+
+  const floorNormC = heightCanvasToNormalCanvas(floorHC, 1.85);
   const forestFloor = finalizeTexture(floorC, true, maxAnisotropy, 38, 102);
-  all.push(forestFloor);
+  const forestFloorNormal = finalizeTexture(floorNormC, false, maxAnisotropy, 38, 102);
+  const forestFloorRoughness = finalizeTexture(floorRC, false, maxAnisotropy, 38, 102);
+  all.push(forestFloor, forestFloorNormal, forestFloorRoughness);
 
   // 3. Rubber Tree Bark Albedo + Normal Map (mottled Kerala bark + moss + diagonal latex scar)
   const [barkC, bkCtx] = createCanvas(256, 256);
@@ -337,36 +394,67 @@ export function createProceduralTextures(
   const mossConcreteNormal = finalizeTexture(concNormC, false, maxAnisotropy, 2, 1);
   all.push(mossConcrete, mossConcreteNormal);
 
-  // 5. Corrugated Rusted Tin Roof
+  // 5. Corrugated Rusted Tin Roof + Normal Map
   const [tinC, tCtx] = createCanvas(256, 256);
+  const [tinHC, thCtx] = createCanvas(256, 256);
   tCtx.fillStyle = '#3a3430';
   tCtx.fillRect(0, 0, 256, 256);
   for (let x = 0; x < 256; x += 16) {
     const g = tCtx.createLinearGradient(x, 0, x + 16, 0);
     g.addColorStop(0, '#201c1a');
-    g.addColorStop(0.5, '#5c524a');
+    g.addColorStop(0.5, '#62574e');
     g.addColorStop(1, '#201c1a');
     tCtx.fillStyle = g;
     tCtx.fillRect(x, 0, 16, 256);
-  }
-  for (let i = 0; i < 140; i++) {
-    tCtx.fillStyle = 'rgba(116, 48, 20, 0.42)';
-    tCtx.fillRect(Math.random() * 256, Math.random() * 256, 12, 20);
-  }
-  const rustedTin = finalizeTexture(tinC, true, maxAnisotropy, 2, 2);
-  all.push(rustedTin);
 
-  // 6. Ancient Carved Granite Stone (Kalvilakku / Kavu)
+    const hg = thCtx.createLinearGradient(x, 0, x + 16, 0);
+    hg.addColorStop(0, '#282828');
+    hg.addColorStop(0.5, '#e8e8e8');
+    hg.addColorStop(1, '#282828');
+    thCtx.fillStyle = hg;
+    thCtx.fillRect(x, 0, 16, 256);
+  }
+  for (let i = 0; i < 160; i++) {
+    const rx = Math.random() * 256;
+    const ry = Math.random() * 256;
+    tCtx.fillStyle = 'rgba(116, 48, 20, 0.44)';
+    tCtx.fillRect(rx, ry, 12, 20);
+    thCtx.fillStyle = 'rgba(110, 110, 110, 0.25)';
+    thCtx.fillRect(rx, ry, 8, 14);
+  }
+  const tinNormC = heightCanvasToNormalCanvas(tinHC, 2.2);
+  const rustedTin = finalizeTexture(tinC, true, maxAnisotropy, 2, 2);
+  const rustedTinNormal = finalizeTexture(tinNormC, false, maxAnisotropy, 2, 2);
+  all.push(rustedTin, rustedTinNormal);
+
+  // 6. Ancient Carved Granite Stone (Kalvilakku / Kavu / Roadside Boulders) + Normal Map
   const [stoneC, sCtx] = createCanvas(256, 256);
+  const [stoneHC, sh2Ctx] = createCanvas(256, 256);
   sCtx.fillStyle = '#3c3e3b';
   sCtx.fillRect(0, 0, 256, 256);
+  sh2Ctx.fillStyle = '#808080';
+  sh2Ctx.fillRect(0, 0, 256, 256);
   for (let i = 0; i < 4200; i++) {
-    const v = 40 + Math.floor(Math.random() * 44);
+    const x = Math.random() * 256;
+    const y = Math.random() * 256;
+    const v = 38 + Math.floor(Math.random() * 48);
     sCtx.fillStyle = `rgb(${v},${v + 2},${v})`;
-    sCtx.fillRect(Math.random() * 256, Math.random() * 256, 2, 2);
+    sCtx.fillRect(x, y, 2, 2);
+    const hv = 65 + Math.floor(Math.random() * 125);
+    sh2Ctx.fillStyle = `rgb(${hv},${hv},${hv})`;
+    sh2Ctx.fillRect(x, y, 2, 2);
   }
+  // Damp Kerala monsoon moss streaks on stone
+  for (let i = 0; i < 24; i++) {
+    sCtx.fillStyle = 'rgba(28, 48, 24, 0.42)';
+    sCtx.beginPath();
+    sCtx.arc(Math.random() * 256, Math.random() * 256, 10 + Math.random() * 18, 0, Math.PI * 2);
+    sCtx.fill();
+  }
+  const stoneNormC = heightCanvasToNormalCanvas(stoneHC, 2.1);
   const carvedStone = finalizeTexture(stoneC, true, maxAnisotropy, 1, 1);
-  all.push(carvedStone);
+  const carvedStoneNormal = finalizeTexture(stoneNormC, false, maxAnisotropy, 1, 1);
+  all.push(carvedStone, carvedStoneNormal);
 
   // 7. Alpha-Cutout Tropical Leaf Cluster Texture (for realistic rubber crowns & ferns)
   const [folC, flCtx] = createCanvas(256, 256);
@@ -562,6 +650,24 @@ export function createProceduralTextures(
   beamGradient.wrapT = THREE.ClampToEdgeWrapping;
   all.push(beamGradient);
 
+  // Lightweight vertical rain streak point-sprite texture (single THREE.Points buffer)
+  const [rainC, rnCtx] = createCanvas(32, 64);
+  rnCtx.clearRect(0, 0, 32, 64);
+  const rnGrad = rnCtx.createLinearGradient(16, 0, 16, 64);
+  rnGrad.addColorStop(0, 'rgba(180, 210, 238, 0)');
+  rnGrad.addColorStop(0.25, 'rgba(185, 214, 240, 0.72)');
+  rnGrad.addColorStop(0.85, 'rgba(215, 234, 250, 0.95)');
+  rnGrad.addColorStop(1, 'rgba(215, 234, 250, 0)');
+  rnCtx.fillStyle = rnGrad;
+  rnCtx.fillRect(14, 2, 4, 60);
+  const rainDrop = new THREE.CanvasTexture(rainC);
+  rainDrop.colorSpace = THREE.SRGBColorSpace;
+  rainDrop.generateMipmaps = false;
+  rainDrop.minFilter = THREE.LinearFilter;
+  rainDrop.anisotropy = 1;
+  rainDrop.needsUpdate = true;
+  all.push(rainDrop);
+
   const createMilestoneTexture = (meterLabel: string): THREE.CanvasTexture => {
     const [msC, msCtx] = createCanvas(128, 192);
     // Classic Indian highway yellow crown + weathered white base
@@ -596,12 +702,16 @@ export function createProceduralTextures(
     roadRoughness,
     roadNormal,
     forestFloor,
+    forestFloorNormal,
+    forestFloorRoughness,
     rubberBark,
     rubberBarkNormal,
     mossConcrete,
     mossConcreteNormal,
     rustedTin,
+    rustedTinNormal,
     carvedStone,
+    carvedStoneNormal,
     foliageCluster,
     palmFrond,
     waitingShedSign,
@@ -611,6 +721,7 @@ export function createProceduralTextures(
     fireflySprite,
     moonHalo,
     beamGradient,
+    rainDrop,
     createMilestoneTexture,
     dispose: () => {
       for (const t of all) t.dispose();

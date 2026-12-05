@@ -20,6 +20,7 @@ import {
   computeCharacterGroundingTransform,
   computeFearVignetteParams,
   computeGunAimFocus,
+  computeGunInspectTransform,
   computeMonsoonWeatherParams,
   computeReloadAmmo,
   computeVehicleGroundingTransform,
@@ -28,11 +29,14 @@ import {
   evaluateBikeAmbushEncounter,
   evaluateBikeBatEncounter,
   evaluateCorpseCartFlashlightTension,
+  evaluateGunshotEchoFlush,
   evaluateIllusionTrap,
   evaluateLandmarkJournalTriggers,
   evaluateStealthGunshot,
   evaluateSumathiBehavior,
+  GUN_INSPECT_DURATION_SEC,
   GUN_MAGAZINE_CAPACITY,
+  isDarkHollowPickupRevealed,
   isStandardEscapeReached,
   JOURNAL_CATALOG,
   resolveOrientedBoxCollision2D,
@@ -1168,3 +1172,75 @@ test('shining flashlight onto haunted wooden corpse cart triggers subtle tension
   assert.equal(spotted.trigger, true);
   assert.ok(spotted.fearPulse >= 10);
 });
+
+test('gun viewmodel inspection animation brings firearm closer, rotates to show both flanks, and returns cleanly to combat stance', () => {
+  assert.ok(GUN_INSPECT_DURATION_SEC >= 2.5 && GUN_INSPECT_DURATION_SEC <= 4.5);
+
+  const start = computeGunInspectTransform(0);
+  const midLeft = computeGunInspectTransform(0.35);
+  const midCenter = computeGunInspectTransform(0.5);
+  const midRight = computeGunInspectTransform(0.68);
+  const end = computeGunInspectTransform(1);
+
+  assert.equal(start.active, false);
+  assert.equal(start.blend, 0);
+  assert.equal(end.active, false);
+  assert.equal(end.blend, 0);
+
+  assert.equal(midCenter.active, true);
+  assert.equal(midCenter.blend, 1);
+  // Closer to camera (+offsetZ) and centered (-offsetX)
+  assert.ok(midCenter.offsetZ > 0.08);
+  assert.ok(midCenter.offsetX < -0.1);
+  // Sweeps across both sides during inspection
+  assert.ok(midLeft.rotY > midRight.rotY);
+});
+
+test('off-road dark tree hollow bullet spot requires flashlight beam to reveal glint', () => {
+  const darkOff = isDarkHollowPickupRevealed({
+    flashlightOn: false,
+    distanceWorld: 5,
+    lookDotPickup: 0.99,
+  });
+  assert.equal(darkOff.revealed, false);
+  assert.equal(darkOff.glintIntensity, 0);
+
+  const lookingAway = isDarkHollowPickupRevealed({
+    flashlightOn: true,
+    distanceWorld: 7,
+    lookDotPickup: 0.35,
+  });
+  assert.equal(lookingAway.revealed, false);
+
+  const illuminated = isDarkHollowPickupRevealed({
+    flashlightOn: true,
+    distanceWorld: 6,
+    lookDotPickup: 0.94,
+  });
+  assert.equal(illuminated.revealed, true);
+  assert.ok(illuminated.glintIntensity > 0.5);
+});
+
+test('gunshot echo hunt flushes out player who refuses to relocate from last firing spot', () => {
+  const stayedPut = evaluateGunshotEchoFlush({
+    enragedHuntTimer: 10,
+    hasGunshotEchoTarget: true,
+    sumathiDistToEchoPos: 1.9,
+    playerDistToEchoPos: 1.2,
+    sumathiBanished: false,
+  });
+  assert.equal(stayedPut.flushedAndCaught, true);
+  assert.equal(stayedPut.echoCleared, true);
+
+  const relocated = evaluateGunshotEchoFlush({
+    enragedHuntTimer: 10,
+    hasGunshotEchoTarget: true,
+    sumathiDistToEchoPos: 1.8,
+    playerDistToEchoPos: 12.5,
+    sumathiBanished: false,
+  });
+  assert.equal(relocated.flushedAndCaught, false);
+  assert.equal(relocated.echoCleared, true);
+});
+
+

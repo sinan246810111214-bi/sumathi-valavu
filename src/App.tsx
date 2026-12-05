@@ -55,11 +55,13 @@ const INITIAL_HUD: HudSnapshot = {
   ammoReserve: 0,
   ammoMagCapacity: 2,
   gunReloading: false,
+  gunInspecting: false,
   aimFocus: 0.4,
   aimSpreadPx: 28,
   aimTargetZone: 'none',
   sumathiHitsTaken: 0,
   sumathiBanishedByGun: false,
+  graphicsQuality: 'high',
   muted: false,
   stats: {
     elapsedSeconds: 0,
@@ -280,6 +282,7 @@ export default function App() {
             onInteract={() => engineRef.current?.triggerInteractAction()}
             onFireGun={() => engineRef.current?.fireGunAction()}
             onReloadGun={() => engineRef.current?.reloadGunAction()}
+            onInspectGun={() => engineRef.current?.inspectGunAction()}
             onBikeControls={(steer, throttle, boost) =>
               engineRef.current?.setVirtualBikeControls(steer, throttle, boost)
             }
@@ -301,6 +304,9 @@ export default function App() {
           }
           onToggleFullscreen={() => void toggleFullscreen()}
           onToggleInventory={() => engineRef.current?.toggleInventory()}
+          onToggleGraphicsQuality={() =>
+            engineRef.current?.toggleGraphicsQuality()
+          }
           onToggleMute={() => engineRef.current?.toggleMute()}
           onTogglePause={() => engineRef.current?.togglePause()}
           onRestart={() => engineRef.current?.restartGame()}
@@ -308,6 +314,7 @@ export default function App() {
           onLockPointer={() => engineRef.current?.requestPointerLockSafe()}
           onInteract={() => engineRef.current?.triggerInteractAction()}
           onReloadGun={() => engineRef.current?.reloadGunAction()}
+          onInspectGun={() => engineRef.current?.inspectGunAction()}
           onFireGun={() => engineRef.current?.fireGunAction()}
           onToggleGunEquip={() => engineRef.current?.toggleGunEquipAction()}
         />
@@ -332,6 +339,10 @@ export default function App() {
 
       {hud.phase === 'paused' && (
         <PauseModal
+          graphicsQuality={hud.graphicsQuality}
+          onToggleGraphicsQuality={() =>
+            engineRef.current?.toggleGraphicsQuality()
+          }
           onResume={() => engineRef.current?.resumeGame()}
           onOpenGuide={() => setGuideOpen(true)}
           onRestart={() => engineRef.current?.restartGame()}

@@ -202,33 +202,33 @@
   background-image: repeating-linear-gradient(
     90deg,
     transparent 0px,
-    transparent 24px,
-    rgba(205, 226, 248, 0.8) 24px,
-    rgba(205, 226, 248, 0.8) 25.5px,
-    transparent 25.5px,
-    transparent 61px,
-    rgba(180, 210, 240, 0.62) 61px,
-    rgba(180, 210, 240, 0.62) 62.2px,
-    transparent 62.2px,
-    transparent 94px
+    transparent 31px,
+    rgba(202, 224, 246, 0.44) 31px,
+    rgba(202, 224, 246, 0.44) 32px,
+    transparent 32px,
+    transparent 79px,
+    rgba(176, 206, 238, 0.34) 79px,
+    rgba(176, 206, 238, 0.34) 80px,
+    transparent 80px,
+    transparent 137px
   );
   -webkit-mask-image: repeating-linear-gradient(
     180deg,
     transparent 0px,
-    transparent 34px,
-    rgba(0, 0, 0, 0.95) 38px,
-    rgba(0, 0, 0, 0.3) 82px,
-    transparent 90px,
-    transparent 140px
+    transparent 46px,
+    rgba(0, 0, 0, 0.8) 54px,
+    rgba(0, 0, 0, 0.16) 98px,
+    transparent 108px,
+    transparent 176px
   );
   mask-image: repeating-linear-gradient(
     180deg,
     transparent 0px,
-    transparent 34px,
-    rgba(0, 0, 0, 0.95) 38px,
-    rgba(0, 0, 0, 0.3) 82px,
-    transparent 90px,
-    transparent 140px
+    transparent 46px,
+    rgba(0, 0, 0, 0.8) 54px,
+    rgba(0, 0, 0, 0.16) 98px,
+    transparent 108px,
+    transparent 176px
   );
   animation-name: monsoonRainSweep;
   animation-timing-function: linear;
@@ -240,14 +240,14 @@
   background-image: repeating-linear-gradient(
     90deg,
     transparent 0px,
-    transparent 39px,
-    rgba(182, 212, 242, 0.72) 39px,
-    rgba(182, 212, 242, 0.72) 40.5px,
-    transparent 40.5px,
-    transparent 86px,
-    rgba(165, 198, 232, 0.52) 86px,
-    rgba(165, 198, 232, 0.52) 87px,
-    transparent 87px,
+    transparent 53px,
+    rgba(178, 208, 240, 0.36) 53px,
+    rgba(178, 208, 240, 0.36) 54px,
+    transparent 54px,
+    transparent 118px,
+    rgba(160, 194, 230, 0.24) 118px,
+    rgba(160, 194, 230, 0.24) 119px,
+    transparent 119px,
     transparent 128px
   );
   -webkit-mask-image: repeating-linear-gradient(

@@ -1878,3 +1878,133 @@ export function evaluateCorpseCartFlashlightTension(params: {
     fearPulse: Math.round(8 + prox * 10),
   };
 }
+
+export const GUN_INSPECT_DURATION_SEC = 3.4;
+
+export interface GunInspectTransform {
+  active: boolean;
+  blend: number; // 0 = combat stance, 1 = full close-up showcase
+  offsetX: number; // camera-space delta relative to combat stance
+  offsetY: number;
+  offsetZ: number;
+  rotX: number; // pitch tilt (rad)
+  rotY: number; // showcase yaw rotation (rad)
+  rotZ: number; // roll tilt (rad)
+}
+
+function smoothstep01(t: number): number {
+  const c = Math.max(0, Math.min(1, t));
+  return c * c * (3 - 2 * c);
+}
+
+/**
+ * Pure deterministic first-person 'View Model' inspection animation for the 3D gun:
+ * - 0.00..0.22: Smoothly brings the firearm closer to center-view so the player can examine it
+ * - 0.22..0.78: Tilts and sweeps left-to-right to showcase both flanks, barrel, and grip
+ * - 0.78..1.00: Smoothly returns to the ready combat stance
+ */
+export function computeGunInspectTransform(progress: number): GunInspectTransform {
+  if (!Number.isFinite(progress) || progress <= 0 || progress >= 1) {
+    return {
+      active: false,
+      blend: 0,
+      offsetX: 0,
+      offsetY: 0,
+      offsetZ: 0,
+      rotX: 0,
+      rotY: 0,
+      rotZ: 0,
+    };
+  }
+
+  let blend: number;
+  if (progress < 0.22) {
+    blend = smoothstep01(progress / 0.22);
+  } else if (progress <= 0.78) {
+    blend = 1;
+  } else {
+    blend = 1 - smoothstep01((progress - 0.78) / 0.22);
+  }
+
+  // Normalized showcase phase (0..1 across the middle inspection window)
+  const midT = Math.max(0, Math.min(1, (progress - 0.16) / 0.68));
+  // Smooth side-to-side showcase sweep: first inspect left flank (+yaw), then roll over to inspect right flank (-yaw)
+  const flankSweep = Math.sin(midT * Math.PI * 2);
+  const sideTilt = Math.sin(midT * Math.PI);
+
+  return {
+    active: true,
+    blend,
+    offsetX: -0.17 * blend + flankSweep * 0.018 * blend,
+    offsetY: 0.088 * blend + Math.sin(midT * Math.PI) * 0.015 * blend,
+    offsetZ: 0.125 * blend,
+    rotX: 0.18 * sideTilt * blend,
+    rotY: (0.72 + flankSweep * 0.52) * blend,
+    rotZ: (-0.28 + flankSweep * 0.36) * blend,
+  };
+}
+
+export interface DarkHollowRevealInput {
+  flashlightOn: boolean;
+  distanceWorld: number;
+  lookDotPickup: number;
+}
+
+export interface DarkHollowRevealResult {
+  revealed: boolean;
+  glintIntensity: number; // 0..1 metallic glint opacity when illuminated by flashlight
+}
+
+/**
+ * Off-road Spot 3 (dark tree hollow / abandoned crate) stays shrouded in shadow
+ * until the player shines their flashlight toward it within range.
+ */
+export function isDarkHollowPickupRevealed(
+  input: DarkHollowRevealInput
+): DarkHollowRevealResult {
+  if (!input.flashlightOn || !Number.isFinite(input.distanceWorld)) {
+    return { revealed: false, glintIntensity: 0 };
+  }
+  const dist = Math.max(0, input.distanceWorld);
+  if (dist > 18) {
+    return { revealed: false, glintIntensity: 0 };
+  }
+  const closeProximity = dist <= 2.6;
+  const inBeamCone = input.lookDotPickup >= 0.72;
+  if (!closeProximity && !inBeamCone) {
+    return { revealed: false, glintIntensity: 0 };
+  }
+  const distFactor = Math.max(0.25, 1 - dist / 18);
+  const coneFactor = closeProximity
+    ? 1
+    : Math.max(0, Math.min(1, (input.lookDotPickup - 0.72) / 0.24));
+  return {
+    revealed: true,
+    glintIntensity: Math.max(0.32, Math.min(1, distFactor * (0.45 + 0.55 * coneFactor))),
+  };
+}
+
+/**
+ * Evaluates whether an enraged Sumathi investigating a gunshot echo position
+ * flushes out & catches a player who refused to relocate after firing.
+ */
+export function evaluateGunshotEchoFlush(params: {
+  enragedHuntTimer: number;
+  hasGunshotEchoTarget: boolean;
+  sumathiDistToEchoPos: number;
+  playerDistToEchoPos: number;
+  sumathiBanished: boolean;
+}): { flushedAndCaught: boolean; echoCleared: boolean } {
+  if (params.sumathiBanished || params.enragedHuntTimer <= 0 || !params.hasGunshotEchoTarget) {
+    return { flushedAndCaught: false, echoCleared: false };
+  }
+  if (params.sumathiDistToEchoPos <= 2.3) {
+    if (params.playerDistToEchoPos <= 3.5) {
+      return { flushedAndCaught: true, echoCleared: true };
+    }
+    return { flushedAndCaught: false, echoCleared: true };
+  }
+  return { flushedAndCaught: false, echoCleared: false };
+}
+
+

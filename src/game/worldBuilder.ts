@@ -70,7 +70,7 @@ export interface BuiltWorld {
   mistPoints: THREE.Points;
   mistPositions: Float32Array;
   mistSpeeds: Float32Array;
-  rainLines: THREE.LineSegments;
+  rainPoints: THREE.Points;
   rainPositions: Float32Array;
   rainVelocities: Float32Array;
   fireflyPoints: THREE.Points;
@@ -449,11 +449,14 @@ function buildInstancedForest(
     for (const side of [-1, 1]) {
       const nearShed = Math.abs(m - 200) < 16 && side === 1;
       const nearWorkshop = Math.abs(m - 450) < 22 && side === -1;
+      const nearHollow = Math.abs(m - 525) < 10 && side === -1;
       const nearKavu = Math.abs(m - 650) < 24 && side === 1;
       const nearThattukada = m > 922;
 
       const minLat =
-        nearShed || nearWorkshop || nearKavu || nearThattukada ? 14.5 : 5.3;
+        nearShed || nearWorkshop || nearHollow || nearKavu || nearThattukada
+          ? 14.5
+          : 5.3;
 
       for (let layer = 0; layer < 2; layer++) {
         const lat = side * (minLat + layer * 6.4 + rand() * 5.2);
@@ -480,6 +483,7 @@ function buildInstancedForest(
       if (
         !nearShed &&
         !nearWorkshop &&
+        !nearHollow &&
         !nearKavu &&
         !nearThattukada &&
         m > 28 &&
@@ -586,9 +590,18 @@ function buildInstancedForest(
   rCups.instanceMatrix.needsUpdate = true;
   if (rTrunks.instanceColor) rTrunks.instanceColor.needsUpdate = true;
   if (rCanopies.instanceColor) rCanopies.instanceColor.needsUpdate = true;
-  rTrunks.frustumCulled = false;
-  rCanopies.frustumCulled = false;
-  rCups.frustumCulled = false;
+  rTrunks.castShadow = false;
+  rTrunks.receiveShadow = false;
+  rCanopies.castShadow = false;
+  rCanopies.receiveShadow = false;
+  rCups.castShadow = false;
+  rCups.receiveShadow = false;
+  rTrunks.computeBoundingSphere();
+  rCanopies.computeBoundingSphere();
+  rCups.computeBoundingSphere();
+  rTrunks.frustumCulled = true;
+  rCanopies.frustumCulled = true;
+  rCups.frustumCulled = true;
   scene.add(rTrunks, rCanopies, rCups);
 
   // --- Kerala Coconut Palms: Curved Trunk + 7 Arching Serrated Fronds + Coconut Cluster ---
@@ -642,9 +655,18 @@ function buildInstancedForest(
   pCrowns.instanceMatrix.needsUpdate = true;
   pNuts.instanceMatrix.needsUpdate = true;
   if (pCrowns.instanceColor) pCrowns.instanceColor.needsUpdate = true;
-  pTrunks.frustumCulled = false;
-  pCrowns.frustumCulled = false;
-  pNuts.frustumCulled = false;
+  pTrunks.castShadow = false;
+  pTrunks.receiveShadow = false;
+  pCrowns.castShadow = false;
+  pCrowns.receiveShadow = false;
+  pNuts.castShadow = false;
+  pNuts.receiveShadow = false;
+  pTrunks.computeBoundingSphere();
+  pCrowns.computeBoundingSphere();
+  pNuts.computeBoundingSphere();
+  pTrunks.frustumCulled = true;
+  pCrowns.frustumCulled = true;
+  pNuts.frustumCulled = true;
   scene.add(pTrunks, pCrowns, pNuts);
 
   // --- Hiding Bushes (Layered Realistic Foliage Ferns) ---
@@ -668,7 +690,10 @@ function buildInstancedForest(
   });
   bushes.instanceMatrix.needsUpdate = true;
   if (bushes.instanceColor) bushes.instanceColor.needsUpdate = true;
-  bushes.frustumCulled = false;
+  bushes.castShadow = false;
+  bushes.receiveShadow = false;
+  bushes.computeBoundingSphere();
+  bushes.frustumCulled = true;
   scene.add(bushes);
 
   // --- Warm Forest Fireflies hovering gently around Hiding Bushes & Kavu ---
@@ -2292,53 +2317,50 @@ function buildMistParticles(
 }
 
 /**
- * Pre-allocated falling midnight Kerala drizzle/rain streaks wrapping smoothly around the camera.
+ * Pre-allocated falling midnight Kerala drizzle/rain using a single lightweight THREE.Points BufferGeometry.
  */
-function buildRainStreaks(
+function buildRainPoints(
   scene: THREE.Scene,
+  textures: ProceduralTextureSet,
   disposables: { geometries: THREE.BufferGeometry[]; materials: THREE.Material[] }
 ): {
-  lines: THREE.LineSegments;
+  points: THREE.Points;
   positions: Float32Array;
   velocities: Float32Array;
 } {
-  const dropCount = 240;
-  const positions = new Float32Array(dropCount * 6); // 2 vertices per rain streak
+  const dropCount = 220;
+  const positions = new Float32Array(dropCount * 3);
   const velocities = new Float32Array(dropCount);
 
   for (let i = 0; i < dropCount; i++) {
-    const x = (Math.random() - 0.5) * 32;
-    const y = Math.random() * 14;
-    const z = (Math.random() - 0.5) * 32;
-    const len = 0.36 + Math.random() * 0.28;
-    const i6 = i * 6;
-    positions[i6] = x;
-    positions[i6 + 1] = y;
-    positions[i6 + 2] = z;
-    positions[i6 + 3] = x + 0.04;
-    positions[i6 + 4] = y + len;
-    positions[i6 + 5] = z + 0.03;
+    const i3 = i * 3;
+    positions[i3] = (Math.random() - 0.5) * 32;
+    positions[i3 + 1] = Math.random() * 14;
+    positions[i3 + 2] = (Math.random() - 0.5) * 32;
     velocities[i] = 12.5 + Math.random() * 5.5;
   }
 
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
 
-  const mat = new THREE.LineBasicMaterial({
-    color: 0xaac4de,
+  const mat = new THREE.PointsMaterial({
+    color: 0xb6cee6,
+    map: textures.rainDrop,
+    size: 0.42,
+    sizeAttenuation: true,
     transparent: true,
-    opacity: 0.24,
+    opacity: 0.3,
     depthWrite: false,
   });
 
-  const lines = new THREE.LineSegments(geo, mat);
-  lines.frustumCulled = false;
-  scene.add(lines);
+  const points = new THREE.Points(geo, mat);
+  points.frustumCulled = false;
+  scene.add(points);
 
   disposables.geometries.push(geo);
   disposables.materials.push(mat);
 
-  return { lines, positions, velocities };
+  return { points, positions, velocities };
 }
 
 function buildSwoopingBatFlock(
@@ -2471,7 +2493,7 @@ export function buildSumathiWorld(
   const bats = buildSwoopingBatFlock(scene, disposables);
   const moonMesh = buildNightMoon(scene, textures, disposables);
   const mist = buildMistParticles(scene, textures, disposables);
-  const rain = buildRainStreaks(scene, disposables);
+  const rain = buildRainPoints(scene, textures, disposables);
 
   // Early-road Spare Battery #0 resting on a wet stone ledge at 90m so players discover battery management early
   const earlyBatPt = roadToWorld(90, -4.35);
@@ -2532,7 +2554,7 @@ export function buildSumathiWorld(
     mistPoints: mist.points,
     mistPositions: mist.positions,
     mistSpeeds: mist.speeds,
-    rainLines: rain.lines,
+    rainPoints: rain.points,
     rainPositions: rain.positions,
     rainVelocities: rain.velocities,
     fireflyPoints: forest.fireflyPoints,

@@ -4,6 +4,7 @@ import {
   Bike,
   BookOpen,
   Compass,
+  Crosshair,
   EyeOff,
   Flame,
   Flashlight,
@@ -48,7 +49,7 @@ export const GuideModal: React.FC<GuideModalProps> = ({
       aria-modal="true"
       aria-labelledby="guide-modal-heading"
       data-testid="guide-modal"
-      className="fixed inset-0 z-40 flex items-center justify-center p-2.5 sm:p-5 bg-black/82 backdrop-blur-[2px] pointer-events-auto"
+      className="fixed inset-0 z-40 flex items-center justify-center p-2.5 sm:p-5 bg-black/88 pointer-events-auto"
       onClick={onClose}
     >
       <div
@@ -291,6 +292,21 @@ export const GuideModal: React.FC<GuideModalProps> = ({
                   മുന്നോട്ട് പോകൂ.
                 </p>
               </div>
+
+              <div className="border border-amber-400/35 bg-[#16120c] p-3.5 sm:col-span-2">
+                <div className="flex items-center gap-2 text-amber-300 font-semibold text-sm">
+                  <Crosshair className="w-4 h-4 shrink-0" />
+                  <span>തോക്കും 6 ബുള്ളറ്റും — ഒളിഞ്ഞുനിന്ന് മാത്രം വെടിവെക്കൂ!</span>
+                </div>
+                <p className="mt-1.5 text-xs sm:text-sm text-[#e1d9c9] leading-relaxed">
+                  320m-ലെ പെട്ടിയിൽ നിന്ന് <strong>തോക്ക്</strong> (0 ബുള്ളറ്റ്) എടുക്കുക.
+                  ആകെ 6 ബുള്ളറ്റുകൾ 3 സ്ഥലങ്ങളിലുണ്ട് (+2 വീതം): <strong>തകർന്ന കാറിനരികിൽ</strong>,{' '}
+                  <strong>കാവ് കൊടുംവളവിൽ</strong>, <strong>അവസാന ഭാഗത്തെ ഉപേക്ഷിക്കപ്പെട്ട ശവവണ്ടിക്കരികിൽ</strong>{' '}
+                  (ടോർച്ച് തെളിച്ചാൽ തിളക്കം കാണാം). തുറസ്സായി വെടിവെച്ചാൽ സുമതി ഒഴിഞ്ഞുമാറി പിടിക്കും!{' '}
+                  <strong>ഒളിച്ചിരുന്ന് തലയ്ക്ക് വെടിവെച്ചാൽ 1 ബുള്ളറ്റിൽ</strong> (ശരീരത്തിൽ 2 ബുള്ളറ്റ്)
+                  അവളെ തുരത്തി രക്ഷാവഴി തുറക്കാം.
+                </p>
+              </div>
             </div>
           )}
 
@@ -348,8 +364,8 @@ export const GuideModal: React.FC<GuideModalProps> = ({
                   </div>
                   <ul className="space-y-1 text-xs text-[#cfd6e0]">
                     <li>• <span className="font-mono-num text-amber-200">WASD</span> നടക്കാൻ · <span className="font-mono-num text-amber-200">Shift</span> ഓടാൻ · <span className="font-mono-num text-amber-200">C</span> കുനിയാൻ</li>
-                    <li>• <span className="font-mono-num text-amber-200">F</span> ടോർച്ച് · <span className="font-mono-num text-amber-200">E</span> എടുക്കാൻ / ഒളിക്കാൻ</li>
-                    <li>• <span className="font-mono-num text-amber-200">B</span> ബാറ്ററി ചാർജ് · <span className="font-mono-num text-amber-200">I</span> ഇൻവെന്ററി · <span className="font-mono-num text-amber-200">P</span> പോസ്</li>
+                    <li>• <span className="font-mono-num text-amber-200">F</span> ടോർച്ച് · <span className="font-mono-num text-amber-200">E</span> എടുക്കാൻ / ഒളിക്കാൻ · <span className="font-mono-num text-amber-200">B</span> ബാറ്ററി</li>
+                    <li>• <strong>തോക്ക്</strong>: <span className="font-mono-num text-amber-200">Click / Space</span> വെടിവെക്കാൻ · <span className="font-mono-num text-amber-200">R</span> റീലോഡ് · <span className="font-mono-num text-amber-200">Q</span> മാറ്റാൻ · <span className="font-mono-num text-amber-200">V</span> പരിശോധിക്കാൻ</li>
                     <li>• <strong>ബൈക്ക് ഓട്ടം</strong>: <span className="font-mono-num text-amber-200">A/D</span> വെട്ടിക്കാൻ · <span className="font-mono-num text-amber-200">W</span> വേഗത · <span className="font-mono-num text-amber-200">Shift</span> ബൂസ്റ്റ്</li>
                   </ul>
                 </div>

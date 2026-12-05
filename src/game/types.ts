@@ -9,6 +9,8 @@ export type GamePhase =
   | 'gameover'
   | 'victory';
 
+export type GraphicsQuality = 'high' | 'low';
+
 export type EndingType = 'standard' | 'bike' | 'secret';
 
 export type DeathReason =
@@ -117,11 +119,13 @@ export interface HudSnapshot {
   ammoReserve: number;
   ammoMagCapacity: number;
   gunReloading: boolean;
+  gunInspecting: boolean;
   aimFocus: number; // 0..1 (higher = steadier aim from cover/crouch)
   aimSpreadPx: number; // reticle spread radius in px
   aimTargetZone: 'none' | 'body' | 'head';
   sumathiHitsTaken: number;
   sumathiBanishedByGun: boolean;
+  graphicsQuality: GraphicsQuality;
   inventory: InventoryItemId[];
   inventoryOpen: boolean;
   journalEntries: JournalEntryId[];
